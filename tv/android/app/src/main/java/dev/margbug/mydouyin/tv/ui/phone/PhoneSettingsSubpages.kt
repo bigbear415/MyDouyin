@@ -74,10 +74,16 @@ import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.core.pickId
 import dev.margbug.mydouyin.tv.player.DANMAKU_LINES
 import dev.margbug.mydouyin.tv.player.MOBILE_DATA_MAX_HEIGHTS
+import dev.margbug.mydouyin.tv.player.SponsorCategory
+import dev.margbug.mydouyin.tv.player.SponsorPolicy
 import dev.margbug.mydouyin.tv.player.mobileDataQualityLabel
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
+import dev.margbug.mydouyin.tv.player.sponsorPolicy
+import dev.margbug.mydouyin.tv.ui.AppIcon
+import dev.margbug.mydouyin.tv.ui.AppIconTile
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.INBOX_TAB
 import dev.margbug.mydouyin.tv.ui.DOUYIN_FILTERED_RUN_CAP
 import dev.margbug.mydouyin.tv.ui.DouyinRecommendOrient
 import dev.margbug.mydouyin.tv.ui.HongguoStart
@@ -105,6 +111,7 @@ import dev.margbug.mydouyin.tv.ui.nextBiliAudioTier
 import dev.margbug.mydouyin.tv.ui.nextYouTubeQuality
 import dev.margbug.mydouyin.tv.ui.platformSettingsVisibility
 import dev.margbug.mydouyin.tv.ui.shortVideoSettingsHeader
+import dev.margbug.mydouyin.tv.ui.sponsorAutoSummary
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.tvboxProxySummary
 import dev.margbug.mydouyin.tv.ui.releaseSourceLabel
@@ -129,11 +136,12 @@ internal enum class SettingsSubpage(val title: String) {
     OVERLAY("界面显隐与防烧屏"),
     GESTURES("四象限自定义手势"),
     LOCKS("平台密码锁"),
+    INCOGNITO("按平台设置无痕模式"),
 }
 
 // ------------------------------------------------------------------ option pickers
 
-internal data class PickerOption(val key: String, val label: String, val description: String? = null)
+internal data class PickerOption(val key: String, val label: String, val description: String? = null, val icon: AppIcon? = null)
 
 /** One option sheet: every choice with its description, the current one checked; picking applies it. */
 internal class SettingsPicker(
@@ -247,6 +255,14 @@ internal fun interfaceModePicker(vm: AppViewModel): SettingsPicker = SettingsPic
     onSelect = { vm.chooseInterfaceMode(InterfaceMode.fromId(it)) },
 )
 
+internal fun appIconPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "应用图标",
+    message = "桌面稍后更新；有的桌面会把图标移到最后，或需要重新拖回原来的位置",
+    options = AppIcon.entries.map { PickerOption(it.name, it.label, icon = it) },
+    selected = vm.appIcon.name,
+    onSelect = { vm.chooseAppIcon(AppIcon.valueOf(it)) },
+)
+
 internal fun videoScalePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     title = "短视频画面缩放",
     message = "调整抖音与 TikTok 竖屏视频的默认填充方式",
@@ -333,6 +349,17 @@ internal fun douyinRecommendOrientPicker(vm: AppViewModel): SettingsPicker = Set
     onSelect = { key -> vm.updateDouyinRecommendOrient(DouyinRecommendOrient.of(key)) },
 )
 
+internal fun danmakuPositionLabel(behindHeader: Boolean) = if (behindHeader) "顶部" else "顶栏下方"
+
+/** 弹幕位置 (#1639). */
+internal fun danmakuPositionPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "弹幕位置",
+    message = "推荐等带顶栏的滑动页，弹幕从顶栏下方还是屏幕顶部开始；全屏播放始终从顶部开始",
+    options = listOf(false, true).map { PickerOption(it.toString(), danmakuPositionLabel(it)) },
+    selected = vm.settings.danmakuBehindHeader.toString(),
+    onSelect = { key -> vm.updateSettings { it.copy(danmakuBehindHeader = key.toBoolean()) } },
+)
+
 internal fun danmakuLinesPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     title = "最多行数",
     message = "限制画面上同时显示的最大弹幕行数",
@@ -395,6 +422,14 @@ internal fun biliAudioPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     onSelect = { tier -> vm.updateSettings { it.copy(biliAudioQuality = tier) } },
 )
 
+internal fun sponsorPolicyPicker(vm: AppViewModel, category: SponsorCategory) = SettingsPicker(
+    title = "空降 · ${category.label}",
+    message = "播放到这类片段时怎么处理，B 站和 YouTube 空降助手共用",
+    options = SponsorPolicy.entries.map { PickerOption(it.key, it.label) },
+    selected = vm.settings.sponsorPolicy(category).key,
+    onSelect = { key -> vm.setSponsorPolicy(category, SponsorPolicy.entries.first { it.key == key }) },
+)
+
 internal fun danmakuAreaPicker(vm: AppViewModel): SettingsPicker {
     val current = DANMAKU_AREAS.minBy { abs(it - vm.settings.danmakuArea) }
     return SettingsPicker(
@@ -454,6 +489,7 @@ internal fun PhoneOptionPickerSheet(picker: SettingsPicker, onDismiss: () -> Uni
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        option.icon?.let { AppIconTile(it, 40.dp) }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             PhoneText(
                                 option.label,
@@ -667,6 +703,8 @@ internal fun PhoneDanmakuSettingsPage(vm: AppViewModel, onBack: () -> Unit, open
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Maximize, "显示区域", danmakuAreaLabel(s.danmakuArea)) { openPicker(danmakuAreaPicker(vm)) }
                 PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.ChevronUp, "弹幕位置", danmakuPositionLabel(s.danmakuBehindHeader)) { openPicker(danmakuPositionPicker(vm)) }
+                PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.ListIcon, "最多行数", danmakuLinesLabel(s.danmakuLines)) { openPicker(danmakuLinesPicker(vm)) }
             }
         }
@@ -874,6 +912,32 @@ private fun TagPill(text: String, ink: Color) {
     )
 }
 
+// ------------------------------------------------------------------ 按平台设置无痕模式
+
+/** 无痕模式 for one platform apart from the main switch (#1645). */
+@Composable
+internal fun PhoneIncognitoSourcesPage(vm: AppViewModel, onBack: () -> Unit) {
+    val s = vm.settings
+    SubpageScaffold(SettingsSubpage.INCOGNITO.title, onBack) {
+        item(key = "hint") { SectionFooter("只给某个平台开启或关闭无痕模式，其余跟随「无痕模式」总开关。") }
+        ModeGroup.entries.forEach { group ->
+            val modes = group.modes(vm.modes)
+            if (modes.isEmpty()) return@forEach
+            item(key = "group-${group.groupId}") {
+                PhoneSectionGroup(title = group.title) {
+                    modes.forEachIndexed { i, m ->
+                        if (i > 0) PhoneHairlineDivider()
+                        SettingsSwitchRow(
+                            PhoneIcons.EyeOff, vm.modeInfo(m).label, s.incognitoFor(m),
+                            subtitle = if (m in s.incognitoSources) "已单独设置，不随总开关变化" else null,
+                        ) { on -> vm.updateSettings { it.withIncognito(m, on) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 平台账号与代理
 
 @Composable
@@ -959,11 +1023,29 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                         subtitle = when {
                             !s.biliSponsor -> "按社区标注跳过广告、片头与片尾，需先填写服务器"
                             s.biliSponsorServer.isEmpty() -> "请先在下方填写服务器"
-                            else -> "自动跳过广告、片头与片尾，并在进度条上标出片段"
+                            else -> "${sponsorAutoSummary(s)}，并在进度条上标出片段"
                         },
                     ) { on -> set { it.copy(biliSponsor = on) } }
                 }
                 if (Mode.BILI !in hidden && s.biliSponsor) add { BiliSponsorEditor(vm) }
+                // They hold for B站 and YouTube alike, as on the desktop (#1716), and come under the first switch that is on.
+                val sponsorTypes = SponsorCategory.entries.map { category ->
+                    @Composable {
+                        SettingsValueRow(PhoneIcons.SkipForward, "空降 · ${category.label}", s.sponsorPolicy(category).label) {
+                            openPicker(sponsorPolicyPicker(vm, category))
+                        }
+                    }
+                }
+                val typesUnderBili = Mode.BILI !in hidden && s.biliSponsor
+                if (typesUnderBili) addAll(sponsorTypes)
+                if (TranslatedModes.any { it !in hidden }) add {
+                    SettingsSwitchRow(
+                        PhoneIcons.Comment,
+                        "自动翻译",
+                        s.autoTranslate,
+                        subtitle = if (s.autoTranslate) "TikTok 和 YouTube 的标题与评论自动显示中文，可随时看原文" else "TikTok 和 YouTube 的评论需逐条点「翻译」",
+                    ) { on -> set { it.copy(autoTranslate = on) } }
+                }
                 if (Mode.YOUTUBE !in hidden) {
                     add {
                         SettingsValueRow(
@@ -994,9 +1076,18 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                             PhoneIcons.SkipForward,
                             "YouTube 空降助手（SponsorBlock）",
                             vm.youtubeSponsorBlock,
-                            subtitle = "自动跳过赞助、片头与片尾，并在进度条上标出片段",
+                            subtitle = "${sponsorAutoSummary(s)}，并在进度条上标出片段",
                         ) { vm.setYouTubeSponsorBlock(it) }
                     }
+                    if (vm.youtubeSponsorBlock && !typesUnderBili) addAll(sponsorTypes)
+                }
+                if (vis.showFeedAutoLandscape) add {
+                    SettingsSwitchRow(
+                        PhoneIcons.Maximize,
+                        "横屏视频自动横屏播放",
+                        vm.feedAutoLandscape,
+                        subtitle = "抖音和小红书刷到横屏视频时转为横屏，刷回竖屏视频时恢复；关闭时保持竖屏，可点「横屏」手动转。屏幕方向为「自动」时生效，小窗不转屏",
+                    ) { on -> vm.updateFeedAutoLandscape(on) }
                 }
                 if (vis.showDouyinOptions) {
                     add {
@@ -1037,14 +1128,6 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                     }
                     add {
                         SettingsSwitchRow(
-                            PhoneIcons.Maximize,
-                            "横屏视频自动横屏播放",
-                            vm.douyinAutoLandscape,
-                            subtitle = "刷到横屏视频时转为横屏，刷回竖屏视频时恢复；屏幕方向为「自动」时生效，小窗不转屏",
-                        ) { on -> vm.updateDouyinAutoLandscape(on) }
-                    }
-                    add {
-                        SettingsSwitchRow(
                             PhoneIcons.EyeOff,
                             "横屏进入时自动隐藏作者信息",
                             vm.douyinLandscapeHidesInfo,
@@ -1058,6 +1141,30 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                             vm.commentSwipeGestures,
                             subtitle = "右滑退出评论区，左滑进入作者主页",
                         ) { on -> vm.updateCommentSwipeGestures(on) }
+                    }
+                    add {
+                        SettingsSwitchRow(
+                            PhoneIcons.User,
+                            "左滑进入作者主页",
+                            vm.leftSwipeOpensAuthor,
+                            subtitle = "关闭后在画面中间左右滑动调节播放进度，点头像仍可进入主页",
+                        ) { on -> vm.updateLeftSwipeOpensAuthor(on) }
+                    }
+                    add {
+                        SettingsSwitchRow(
+                            PhoneIcons.Subtitles,
+                            stringResource(R.string.dy_ai_notice),
+                            s.showAINotice,
+                            subtitle = stringResource(R.string.dy_ai_notice_hint),
+                        ) { on -> set { it.copy(showAINotice = on) } }
+                    }
+                    add {
+                        SettingsSwitchRow(
+                            PhoneIcons.SkipForward,
+                            stringResource(R.string.dy_skip_photos),
+                            s.douyinFilter.skipPhotos,
+                            subtitle = stringResource(R.string.dy_skip_photos_hint),
+                        ) { on -> set { it.copy(douyinFilter = it.douyinFilter.copy(skipPhotos = on)) } }
                     }
                     add {
                         SettingsSwitchRow(
@@ -1125,6 +1232,11 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                                 "抖音「${tab.title}」栏目",
                                 tab.id !in s.hiddenDouyinChannels,
                             ) { vm.toggleDouyinChannel(tab.id) }
+                        }
+                    }
+                    add {
+                        SettingsSwitchRow(PhoneIcons.Message, "抖音「私信」栏目", vm.tabShown(Mode.DOUYIN, INBOX_TAB)) {
+                            vm.toggleTab(Mode.DOUYIN, INBOX_TAB)
                         }
                     }
                     if (s.douyinPickTabs.isNotEmpty()) {

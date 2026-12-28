@@ -399,7 +399,8 @@ final class ShortVideoCardCell: UICollectionViewCell {
         aspectConstraint = constraint
     }
 
-    func configure(with card: MediaCard, coverRatio: CGFloat = 3.0 / 4.0, scale: CGFloat = 1) {
+    func configure(with card: MediaCard, coverRatio: CGFloat = 3.0 / 4.0, scale: CGFloat = 1, titleLines: Int = 2) {
+        titleLabel.numberOfLines = titleLines
         setCoverRatio(coverRatio)
         setScale(scale)
         let accent = Theme.accent(for: card.source)

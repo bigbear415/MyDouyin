@@ -55,6 +55,8 @@ type Client struct {
 	// listings saw it, so playback can ask for a PUGC video under 1001.
 	contentTypes map[string]int
 	nextEpisode  map[string]string
+	// sameIP keeps what Seasons read of each series' 系列剧 row (#1626).
+	sameIP map[string][]string
 
 	// Waiting prefetches can consume the preceding request's batch or cancel.
 	playbackGate chan struct{}
@@ -404,6 +406,9 @@ func (t *rawHTTPTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Respo
 	if err != nil {
 		return nil, err
 	}
+	if req, err = askForCreators(req); err != nil {
+		return nil, err
+	}
 	method := req.Method
 	if method == "" {
 		method = http.MethodGet
@@ -478,6 +483,12 @@ const (
 )
 
 func (c *Client) Search(ctx context.Context, query, cursor string, filter SearchFilter) (Page[Series], error) {
+	page, _, err := c.searchRaw(ctx, query, cursor, filter)
+	return page, err
+}
+
+// searchRaw is Search with the answer it read.
+func (c *Client) searchRaw(ctx context.Context, query, cursor string, filter SearchFilter) (Page[Series], []byte, error) {
 	opts := sdk.SearchOptions{Cursor: cursor}
 	if filter != SearchAll {
 		opts.Filters = []string{string(filter)}
@@ -485,14 +496,18 @@ func (c *Client) Search(ctx context.Context, query, cursor string, filter Search
 	ctx, rc := withRawCapture(ctx, searchTabPath)
 	page, err := c.sdkClient().Search(ctx, query, opts)
 	if err != nil {
-		return Page[Series]{}, err
+		return Page[Series]{}, nil, err
 	}
 	out := mapSummaryPage(page)
+	producers := searchCopyrights(rc.bytes())
+	for i := range out.Items {
+		out.Items[i].Producer = producers[out.Items[i].ID]
+	}
 	out.Items = withSearchAlbums(out.Items, searchAlbums(rc.bytes()))
 	for _, s := range out.Items {
 		c.noteContentType(s.ID, s.ContentType)
 	}
-	return out, nil
+	return out, rc.bytes(), nil
 }
 
 func (c *Client) Suggest(ctx context.Context, prefix string) ([]string, error) {
@@ -595,12 +610,14 @@ func (c *Client) NewReleases(ctx context.Context, date, cursor string) (NewRelea
 
 func (c *Client) GetSeries(ctx context.Context, seriesID string) (Series, error) {
 	sc := c.sdkClient()
+	ctx, rc := withRawCapture(ctx, seriesDetailPath)
 	series, err := sc.GetSeries(ctx, seriesID)
 	if err != nil {
 		return Series{}, err
 	}
 	settleAlbum(ctx, sc, series)
 	s := mapSeriesDetail(series)
+	s.Producer, s.ProducerID = detailProducer(rc.bytes())
 	c.noteContentType(s.ID, s.ContentType)
 	return s, nil
 }
@@ -742,10 +759,12 @@ func episodesElsewhere(ctx context.Context, sc *sdk.Client, seriesID string, lim
 }
 
 func (c *Client) Seasons(ctx context.Context, seriesID string) ([]Season, error) {
+	ctx, rc := withRawCapture(ctx, planPath)
 	album, err := c.sdkClient().Seasons(ctx, seriesID)
 	if err != nil {
 		return nil, err
 	}
+	c.noteSameIP(seriesID, sameIPIDs(rc.bytes()))
 	if album == nil {
 		return nil, nil
 	}
@@ -793,6 +812,7 @@ func (c *Client) SeriesRecommend(ctx context.Context, seriesID string) ([]Series
 }
 
 func (c *Client) Person(ctx context.Context, userID string) (Person, error) {
+	ctx, rc := withRawCapture(ctx, profilePath)
 	p, err := c.sdkClient().Person(ctx, userID)
 	if err != nil {
 		return Person{}, err
@@ -807,9 +827,11 @@ func (c *Client) Person(ctx context.Context, userID string) (Person, error) {
 	}
 	return Person{
 		UserID:    firstNonEmpty(p.UserID, userID),
+		HongguoID: profileHongguoID(rc.bytes()),
 		Name:      p.Name,
 		AvatarURL: p.AvatarURL,
 		Intro:     intro,
+		Followers: p.Followers,
 	}, nil
 }
 

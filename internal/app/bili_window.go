@@ -262,9 +262,12 @@ func (a *app) biliVolumeFor(bp *biliPlayer) (float64, bool) {
 func (a *app) biliSetVolumeFor(bp *biliPlayer, v float64, muted bool) {
 	if bp != nil && bp.owner != nil {
 		bp.owner.setVolume(v, muted)
+		if !muted {
+			a.rememberPlatformVolume(platformVolumeKeyForMode(modeBili), bp.owner.volume)
+		}
 		return
 	}
-	a.setVolume(v, muted)
+	a.setVolumeManually(v, muted)
 }
 
 func (a *app) biliSpeedFor(bp *biliPlayer) float64 {
@@ -544,10 +547,16 @@ func (a *app) biliNewWindow() *biliWindow {
 	if sp <= 0 {
 		sp = 1
 	}
+	vol := a.volume
+	if a.platformVolumeMemory && a.startupVolPct == 0 {
+		if v, ok := a.platformVolumes[platformVolumeKeyForMode(modeBili)]; ok {
+			vol = max(0, min(a.maxVolume(), cleanVolume(v)))
+		}
+	}
 	bw := &biliWindow{
 		id:     b.nextWinID,
 		app:    a,
-		volume: a.volume,
+		volume: vol,
 		muted:  a.muted,
 		speed:  sp,
 	}
@@ -785,6 +794,7 @@ func (bw *biliWindow) nudgeVolume(delta float64) {
 		base = 0
 	}
 	bw.setVolume(base+delta, false)
+	bw.app.rememberPlatformVolume(platformVolumeKeyForMode(modeBili), bw.volume)
 	bw.indicator = bw.app.volumeIndicator(bw.volume)
 }
 
@@ -1207,7 +1217,7 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 	bind(actTheater, bw.toggleTheater)
 	bind(actBiliTheater, bw.toggleTheater)
 	bind(actClear, func() { bw.setClear(!bw.clear) })
-	bind(actBiliDrawer, func() { bp.drawerOpen = !bp.drawerOpen })
+	bind(actBiliDrawer, func() { a.biliOpenPanel(bp, !bp.drawerOpen) })
 	bind(actRotateVideo, func() { bw.rot.change(func(o *orientation) { o.turn(1) }) })
 	bind(actResetRotation, func() { bw.rot.change((*orientation).reset) })
 	bind(actMirrorH, func() { bw.rot.change(func(o *orientation) { o.mirror(true) }) })

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -23,6 +25,7 @@ import (
 
 type BiliBatchChecker interface {
 	LiveRoomStatusesBatch(ctx context.Context, roomIDs []int64) (map[int64]bili.LiveRoomBaseInfo, error)
+	LiveFaces(ctx context.Context, uids []int64) (map[int64]string, error)
 }
 
 type BiliSuperChatFetcher interface {
@@ -50,7 +53,11 @@ type Config struct {
 	Bili                  bili.Service
 	Douyin                *dy.Client
 	DouyinWSSign          DouyinWSSigner
-	DouyinChat            DouyinChatSender
+	// DouyinJoins reports whether the signed-in Douyin account joins the rooms
+	// it watches, as on Douyin's own page (#1622); where it does not, they are
+	// watched as a guest. nil has a signed-in account only poll their chat.
+	DouyinJoins func() bool
+	DouyinChat  DouyinChatSender
 }
 
 type Hub struct {
@@ -65,9 +72,13 @@ type Hub struct {
 	bili         bili.Service
 	dy           *dy.Client
 	douyinWSSign DouyinWSSigner
+	douyinJoins  func() bool
 	douyinChat   DouyinChatSender
 
 	providers map[live.Platform]live.Provider
+
+	biliFaceMu sync.Mutex
+	biliFaces  map[int64]string // the avatars seen, by UID
 
 	reachMu   sync.Mutex
 	downUntil map[live.Platform]time.Time // lists of every platform leave these out until then (hot.go)
@@ -107,7 +118,9 @@ func New(cfg Config) (*Hub, error) {
 		bili:         cfg.Bili,
 		dy:           cfg.Douyin,
 		douyinWSSign: cfg.DouyinWSSign,
+		douyinJoins:  cfg.DouyinJoins,
 		douyinChat:   cfg.DouyinChat,
+		biliFaces:    map[int64]string{},
 		downUntil:    map[live.Platform]time.Time{},
 	}
 	h.providers = map[live.Platform]live.Provider{
@@ -381,6 +394,7 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 			go func() {
 				defer wg.Done()
 				batch, err := batcher.LiveRoomStatusesBatch(ctx, biliIDs)
+				faces := h.facesOf(ctx, batcher, batch)
 				var missed []live.Channel
 				now := time.Now()
 				mu.Lock()
@@ -400,6 +414,7 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 								Anchor:     info.UName,
 								Category:   area,
 								Cover:      info.Cover,
+								Avatar:     faces[info.UID],
 								State:      mapBiliLiveState(info.LiveStatus),
 								CheckedAt:  now,
 							}
@@ -458,6 +473,27 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 
 	wg.Wait()
 	return out
+}
+
+// facesOf are the avatars of rooms' hosts by UID. Each is asked for once: the
+// statuses are checked again every 90 seconds.
+func (h *Hub) facesOf(ctx context.Context, b BiliBatchChecker, rooms map[int64]bili.LiveRoomBaseInfo) map[int64]string {
+	h.biliFaceMu.Lock()
+	defer h.biliFaceMu.Unlock()
+	var missing []int64
+	for _, r := range rooms {
+		if h.biliFaces[r.UID] == "" && r.UID > 0 && !slices.Contains(missing, r.UID) {
+			missing = append(missing, r.UID)
+		}
+	}
+	if len(missing) > 0 {
+		faces, err := b.LiveFaces(ctx, missing)
+		if err != nil {
+			log.Printf("livehub: Bilibili avatars: %v", err)
+		}
+		maps.Copy(h.biliFaces, faces)
+	}
+	return maps.Clone(h.biliFaces)
 }
 
 type douyuProvider struct {
@@ -1076,24 +1112,29 @@ func (p *douyinProvider) ConnectDanmaku(ctx context.Context, roomID string, onMs
 		}
 	}
 
-	// Signed-in Douyin sessions use pure-Go HTTP protobuf polling directly with
-	// zero WebView overhead (same path as MyDouyin's native live room).
-	if p.h.dy.SignedIn() {
+	signedIn := p.h.dy.SignedIn()
+	if signedIn && p.h.douyinJoins == nil {
 		return runSignedInPoll()
 	}
 
 	if p.h.douyinWSSign != nil {
-		stop, err := p.h.dy.LiveConnectWS(ctx, dy.LiveWSConfig{
-			RoomID: v.Live.RoomID,
-			WebRID: v.Live.WebRID,
-			Sign:   p.h.douyinWSSign,
-		}, emitBatch)
+		var stop func()
+		if signedIn && p.h.douyinJoins() {
+			if stop, err = p.h.dy.LiveJoin(ctx, *v.Live, p.h.douyinWSSign, emitBatch); err != nil {
+				log.Printf("livehub: douyin room %s not joined, polling its chat: %v", v.Live.WebRID, err)
+				return runSignedInPoll()
+			}
+		} else {
+			stop, err = p.h.dy.LiveConnectWS(ctx, dy.LiveWSConfig{
+				RoomID: v.Live.RoomID,
+				WebRID: v.Live.WebRID,
+				Sign:   p.h.douyinWSSign,
+			}, emitBatch)
+		}
 		if err == nil {
 			live.NotifyDanmakuStatus(ctx, true, nil)
 			<-ctx.Done()
-			if stop != nil {
-				stop()
-			}
+			stop()
 			return ctx.Err()
 		}
 		live.NotifyDanmakuStatus(ctx, false, err)

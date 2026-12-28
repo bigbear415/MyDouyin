@@ -37,7 +37,7 @@ final class LongPlayerViewController: UIViewController {
     private var isDescriptionExpanded: Bool = false
 
     // Playback
-    private lazy var engine: PlaybackEngine = makeEngine()
+    private(set) lazy var engine: PlaybackEngine = makeEngine()
     private lazy var danmakuEngine = DanmakuEngine(store: store)
     /// The core's like / collect / follow state for the card on stage.
     private var actions: PlayActionState?
@@ -73,6 +73,7 @@ final class LongPlayerViewController: UIViewController {
         }
         return translations
     }()
+    private var titleTranslation: (original: String, chinese: String, showsOriginal: Bool)?
     private var expandedReplyParents: Set<String> = []
     private var fetchedRepliesParents: Set<String> = []
     private var replyCursorByParent: [String: String] = [:]
@@ -213,6 +214,8 @@ final class LongPlayerViewController: UIViewController {
     private let playPauseButton = UIButton(type: .system)
     private let nextEpisodeButton = UIButton(type: .system)
     private let scrubber = LongPlayerScrubberView()
+    private var sponsor = SponsorSkipper()
+    private let sponsorButton = UIButton(type: .system)
     private let timeLabel = UILabel()
     private let danmakuToggleButton = UIButton(type: .system)
     private let danmakuSettingsButton = UIButton(type: .system)
@@ -472,6 +475,9 @@ final class LongPlayerViewController: UIViewController {
 
     // MARK: - Lifecycle
 
+    /// It was playing when a page, as the creator's, covered it: it plays on once that closes (#1715).
+    private var pausedByCover = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
@@ -525,6 +531,10 @@ final class LongPlayerViewController: UIViewController {
         super.viewDidAppear(animated)
         store.recordHistory(card)
         scheduleAutoHideHUD()
+        if pausedByCover {
+            pausedByCover = false
+            engine.play()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -546,6 +556,7 @@ final class LongPlayerViewController: UIViewController {
         if isBeingDismissed {
             closeAllPlayback()
         } else {
+            pausedByCover = engine.state.isPlaying
             engine.pause()
         }
     }
@@ -924,6 +935,7 @@ final class LongPlayerViewController: UIViewController {
         stageContainer.bringSubviewToFront(rightSeekRipple)
         stageContainer.bringSubviewToFront(hudOverlay)
         stageContainer.bringSubviewToFront(meterHUD)
+        stageContainer.bringSubviewToFront(sponsorButton)
         stageContainer.bringSubviewToFront(boostSpeedPill)
         stageContainer.bringSubviewToFront(scrubPreviewPill)
         stageContainer.bringSubviewToFront(screenLockButton)
@@ -941,6 +953,16 @@ final class LongPlayerViewController: UIViewController {
 
         scrubPreviewPill.translatesAutoresizingMaskIntoConstraints = false
         stageContainer.addSubview(scrubPreviewPill)
+
+        var sponsorCfg = UIButton.Configuration.filled()
+        sponsorCfg.baseBackgroundColor = UIColor.black.withAlphaComponent(0.7)
+        sponsorCfg.baseForegroundColor = .white
+        sponsorCfg.cornerStyle = .capsule
+        sponsorButton.configuration = sponsorCfg
+        sponsorButton.isHidden = true
+        sponsorButton.translatesAutoresizingMaskIntoConstraints = false
+        sponsorButton.addTarget(self, action: #selector(didTapSponsor), for: .touchUpInside)
+        stageContainer.addSubview(sponsorButton)
 
         leftSeekRipple.translatesAutoresizingMaskIntoConstraints = false
         rightSeekRipple.translatesAutoresizingMaskIntoConstraints = false
@@ -974,6 +996,9 @@ final class LongPlayerViewController: UIViewController {
 
             boostSpeedPill.centerXAnchor.constraint(equalTo: stageContainer.centerXAnchor),
             boostSpeedPill.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
+
+            sponsorButton.trailingAnchor.constraint(equalTo: stageContainer.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            sponsorButton.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor, constant: -64),
 
             scrubPreviewPill.centerXAnchor.constraint(equalTo: stageContainer.centerXAnchor),
             scrubPreviewPill.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor, constant: -10),
@@ -2775,6 +2800,18 @@ final class LongPlayerViewController: UIViewController {
         return 0
     }
 
+    /// The title in Chinese, once 自动翻译 has it (#1651).
+    private func translateTitle() {
+        let title = card.title
+        guard titleTranslation?.original != title else { return }
+        Task { [weak self] in
+            guard let self, let chinese = await self.store.autoTranslation(of: title, source: self.card.source),
+                  self.card.title == title, self.titleTranslation?.original != title else { return }
+            self.titleTranslation = (title, chinese, false)
+            self.rebuildInfoTab()
+        }
+    }
+
     private func buildOverviewTab() {
         // 1. Official Bilibili-style Top Header Row (Creator Bar for Bili/YouTube/Live; Cinema Bar for Renren/Dongpian/TVBox)
         if isCinemaVODMode {
@@ -2811,7 +2848,7 @@ final class LongPlayerViewController: UIViewController {
             titleAttr.append(NSAttributedString(string: " "))
         }
         titleAttr.append(NSAttributedString(
-            string: card.title,
+            string: titleTranslation.flatMap { $0.original == card.title && !$0.showsOriginal && store.settings.autoTranslates(card.source) ? $0.chinese : nil } ?? card.title,
             attributes: [
                 .font: UIFont.systemFont(ofSize: 16.5 * textScale, weight: .semibold),
                 .foregroundColor: Theme.textPrimary,
@@ -2847,6 +2884,18 @@ final class LongPlayerViewController: UIViewController {
         ])
 
         titleBlock.addArrangedSubview(titleTrigger)
+        translateTitle()
+        if let shown = titleTranslation, shown.original == card.title, store.settings.autoTranslates(card.source) {
+            let link = CommentTranslateButton()
+            link.setTitle(shown.showsOriginal ? "查看译文" : "已自动翻译 · 查看原文", for: .normal)
+            link.contentHorizontalAlignment = .leading
+            link.contentEdgeInsets = .zero
+            link.addAction(UIAction { [weak self] _ in
+                self?.titleTranslation?.showsOriginal.toggle()
+                self?.rebuildInfoTab()
+            }, for: .touchUpInside)
+            titleBlock.addArrangedSubview(link)
+        }
 
         // Compact stats line directly below title (★ score · ▶ views · 💬 danmaku · year/area/publish time)
         let resolvedScore = detail.card.score.isEmpty ? card.score : detail.card.score
@@ -3892,6 +3941,12 @@ final class LongPlayerViewController: UIViewController {
 
         headerRow.addArrangedSubview(heading)
         headerRow.addArrangedSubview(UIView())
+        if AppSettings.translatedModes.contains(card.source) {
+            let auto = AutoTranslateButton()
+            auto.show(on: store.settings.autoTranslate, accent: accentColor)
+            auto.addAction(UIAction { [weak self] _ in self?.toggleAutoTranslate() }, for: .touchUpInside)
+            headerRow.addArrangedSubview(auto)
+        }
         headerRow.addArrangedSubview(sortBtn)
         commentsContentStack.addArrangedSubview(headerRow)
         commentsContentStack.setCustomSpacing(2, after: headerRow)
@@ -3953,6 +4008,7 @@ final class LongPlayerViewController: UIViewController {
             }
         }
         row.onLike = { [weak self] in self?.toggleCommentLike(item.id) }
+        autoTranslate(item.id, item.text, translatable: item.translatable)
         row.translation = commentTranslations.byId[item.id]
         row.onTranslate = { [weak self] in self?.toggleTranslation(item.id, text: item.text) }
         row.onOpenImage = { [weak self] index in self?.openCommentImages(item.imageURLs, at: index) }
@@ -4002,6 +4058,7 @@ final class LongPlayerViewController: UIViewController {
                 replyRow.onLike = { [weak self] in
                     self?.toggleReplyLike(parentId: item.id, replyId: reply.id)
                 }
+                autoTranslate(reply.id, reply.text, translatable: reply.translatable)
                 replyRow.translation = commentTranslations.byId[reply.id]
                 replyRow.onTranslate = { [weak self] in self?.toggleTranslation(reply.id, text: reply.text) }
                 replyRow.onOpenImage = { [weak self] index in
@@ -4207,6 +4264,18 @@ final class LongPlayerViewController: UIViewController {
                 self.rebuildCommentsTab(preservingScroll: true)
             }
         }
+    }
+
+    private func autoTranslate(_ id: String, _ text: String, translatable: Bool) {
+        guard translatable, store.settings.autoTranslates(card.source) else { return }
+        commentTranslations.want(id, text: text, source: card.source, repository: store.coreRepository)
+    }
+
+    private func toggleAutoTranslate() {
+        store.settings.autoTranslate.toggle()
+        commentTranslations.showAll(store.settings.autoTranslate)
+        rebuildCommentsTab(preservingScroll: true)
+        rebuildInfoTab()
     }
 
     private func toggleTranslation(_ id: String, text: String) {
@@ -4529,6 +4598,33 @@ final class LongPlayerViewController: UIViewController {
         danmakuEngine.positionDidChange(state.currentSec)
         refreshSubtitleCue()
         refreshTileCovers()
+        if state.isPlaying, engine.isAtStart, !isScrubbing {
+            seekForSponsor(sponsor.tick(at: state.currentSec, segments: sponsorSegments, settings: store.settings))
+        }
+    }
+
+    // MARK: - 空降助手 (#1716)
+
+    private var sponsorSegments: [CoreSkipSegment] {
+        card.source == .bili && store.settings.biliSponsor ? session?.skipSegments ?? [] : []
+    }
+
+    @objc private func didTapSponsor() {
+        seekForSponsor(sponsor.take(at: engine.currentSeconds))
+    }
+
+    private func seekForSponsor(_ target: Double?) {
+        sponsorButton.isHidden = sponsor.notice == nil
+        if let title = sponsor.notice?.title { sponsorButton.configuration?.title = title }
+        if let target { engine.seek(to: target) }
+    }
+
+    private func refreshSponsorMarks() {
+        scrubber.marks = sponsorSegments.compactMap { segment in
+            guard let category = SponsorCategory(rawValue: segment.category), store.settings.sponsorPolicy(category) != .off,
+                  segment.endSec > segment.startSec else { return nil }
+            return (Float(segment.startSec)...Float(segment.endSec), category.color)
+        }
     }
 
     private func sessionDidChange(_ session: PlaySessionData) {
@@ -4551,6 +4647,7 @@ final class LongPlayerViewController: UIViewController {
         if isLiveMode { rebuildCommentsTab() }
         rebuildMoreMenu()
         loadCommentsIfNeeded()
+        refreshSponsorMarks()
     }
 
     private static let mockLiveChatItems: [CoreDanmakuItem] = [
@@ -5188,6 +5285,7 @@ final class LongPlayerViewController: UIViewController {
             stopDanmaku()
         }
         refreshDanmakuAndSubtitleVisuals()
+        refreshSponsorMarks()
     }
 
     @objc private func didTapScreenLock() {
@@ -5774,6 +5872,12 @@ final class LongPlayerViewController: UIViewController {
                 self?.playEpisode(epIdx)
             }
         )
+        if !isLiveMode, offlineDownload == nil, !store.usesMockData, card.source.supportsEpisodeDownloads, currentEpisodes.count > 1 {
+            let routeId = session?.routes.first(where: \.active)?.id ?? routeOptions.enumerated().first { $0.offset == selectedRouteIndex }?.element.id ?? ""
+            sheetVC.batchDownload = EpisodeBatchDownloadSheetController(
+                card: card, store: store, routeId: routeId, quality: qualities.first(where: \.active)?.id ?? "", episodes: currentEpisodes
+            )
+        }
         if let sheet = sheetVC.sheetPresentationController {
             sheet.applyCompatCustomDetent(identifier: "longPlayerPicker", fraction: 0.65)
             sheet.prefersGrabberVisible = false
@@ -6362,6 +6466,8 @@ final class LongPlayerPickerSheetController: UIViewController {
     private var selectedEpisodeIndex: Int
     private let accent: UIColor
     private let interfaceStyle: UIUserInterfaceStyle
+    var batchDownload: EpisodeBatchDownloadSheetController?
+    private let batchButton = UIButton(type: .system)
     private weak var currentEpisodeButton: UIButton?
     /// The sheet settles on its height while it comes up, so the playing episode is centred until it has.
     private var hasAppeared = false
@@ -6453,6 +6559,13 @@ final class LongPlayerPickerSheetController: UIViewController {
         view.addSubview(headerHairline)
 
         segmented.translatesAutoresizingMaskIntoConstraints = false
+        batchButton.setTitle("多选下载", for: .normal)
+        batchButton.translatesAutoresizingMaskIntoConstraints = false
+        batchButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.batchDownload?.show(from: self)
+        }, for: .touchUpInside)
+        view.addSubview(batchButton)
         segmented.isHidden = episodes.count <= 1
         segmented.addTarget(self, action: #selector(didChangeSegment), for: .valueChanged)
         view.addSubview(segmented)
@@ -6469,7 +6582,9 @@ final class LongPlayerPickerSheetController: UIViewController {
         NSLayoutConstraint.activate([
             headerTitleLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
             headerTitleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
-            headerTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -12),
+            headerTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: batchButton.leadingAnchor, constant: -8),
+            batchButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -12),
+            batchButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
 
             closeButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
             closeButton.centerYAnchor.constraint(equalTo: headerTitleLabel.centerYAnchor),
@@ -6505,6 +6620,7 @@ final class LongPlayerPickerSheetController: UIViewController {
 
     private func rebuild() {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        batchButton.isHidden = batchDownload == nil || segmented.selectedSegmentIndex != 1
         if segmented.selectedSegmentIndex == 0 {
             let qTitle = UILabel()
             qTitle.text = "清晰度"
@@ -6759,9 +6875,25 @@ final class LongPlayerScrubberView: UIControl {
         didSet { baseTrack.backgroundColor = maximumTrackTintColor }
     }
 
+    /// The stretches 空降助手 colors, in the scrubber's values.
+    var marks: [(range: ClosedRange<Float>, color: UIColor)] = [] {
+        didSet {
+            markViews.forEach { $0.removeFromSuperview() }
+            markViews = marks.map { mark in
+                let view = UIView()
+                view.backgroundColor = mark.color
+                view.isUserInteractionEnabled = false
+                insertSubview(view, belowSubview: thumbView)
+                return view
+            }
+            setNeedsLayout()
+        }
+    }
+
     private let baseTrack = UIView()
     private let fillTrack = UIView()
     private let thumbView = UIView()
+    private var markViews: [UIView] = []
     private var isDraggingThumb = false
 
     override var intrinsicContentSize: CGSize {
@@ -6812,6 +6944,11 @@ final class LongPlayerScrubberView: UIControl {
         let fillW = usableW * fraction
         fillTrack.frame = CGRect(x: inset, y: midY - trackH * 0.5, width: fillW, height: trackH)
         fillTrack.layer.cornerRadius = trackH * 0.5
+
+        for (view, mark) in zip(markViews, marks) {
+            let from = CGFloat((mark.range.lowerBound - minimumValue) / span), to = CGFloat((mark.range.upperBound - minimumValue) / span)
+            view.frame = CGRect(x: inset + usableW * min(1, from), y: midY - trackH * 0.5, width: usableW * (min(1, to) - min(1, from)), height: trackH)
+        }
 
         thumbView.frame = CGRect(x: inset + fillW - thumbD * 0.5, y: midY - thumbD * 0.5, width: thumbD, height: thumbD)
         thumbView.layer.cornerRadius = thumbD * 0.5

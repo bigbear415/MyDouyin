@@ -679,14 +679,22 @@ func needsTranslation(text string) bool {
 	return strings.ContainsFunc(text, foreign) && !yt.IsChinese(text)
 }
 
-func (m *ytMode) TranslateComment(ctx context.Context, text string) (string, error) {
+func (m *ytMode) TranslateTexts(ctx context.Context, texts []string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ytTimeout)
 	defer cancel()
-	out, err := m.svc.TranslateSubtitles(ctx, []yt.SubtitleCue{{Text: text}}, "zh-CN")
-	if err != nil {
-		return "", m.err(err)
+	cues := make([]yt.SubtitleCue, len(texts))
+	for i, text := range texts {
+		cues[i].Text = text
 	}
-	return out[0].Translated, nil
+	cues, err := m.svc.TranslateSubtitles(ctx, cues, "zh-CN")
+	if err != nil {
+		return nil, m.err(err)
+	}
+	out := make([]string, len(cues))
+	for i, cue := range cues {
+		out[i] = cue.Translated
+	}
+	return out, nil
 }
 
 // countText is the first number of a count's text: its digits, thousands set
@@ -1006,9 +1014,9 @@ func (m *ytMode) sabrSource(ws *yt.WatchSession, vf, af *yt.Format, solved strin
 		OnSolveN: func(ctx context.Context, origN string) (string, error) {
 			return m.sign.solveN(ctx, current().PlayerJSURL, origN)
 		},
-		OnReload: func(ctx context.Context, _ string) (media.SABRReloadResult, error) {
+		OnReload: func(ctx context.Context, rejected bool) (media.SABRReloadResult, error) {
 			old := current()
-			nws, err := yt.Renew(ctx, m.svc, old)
+			nws, err := yt.Renew(ctx, m.svc, old, rejected)
 			if err != nil {
 				return media.SABRReloadResult{}, err
 			}

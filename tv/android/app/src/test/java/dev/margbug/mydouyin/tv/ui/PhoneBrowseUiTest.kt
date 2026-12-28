@@ -1,5 +1,10 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performScrollToIndex
 import android.content.Context
@@ -17,6 +22,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -36,6 +43,8 @@ import dev.margbug.mydouyin.tv.core.FeedPage
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.remote.UiIntent
+import dev.margbug.mydouyin.tv.ui.phone.DramaPosterCard
+import dev.margbug.mydouyin.tv.ui.phone.HongguoCompactRow
 import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseSection
 import dev.margbug.mydouyin.tv.ui.phone.PhoneCardStyle
@@ -48,6 +57,8 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -183,6 +194,19 @@ class PhoneBrowseUiTest {
         assertEquals(PhoneCardStyle.HONGGUO_ROW, rank.filterIsInstance<PhoneBrowseSection.Grid>().single().style)
     }
 
+    /** #1658: 我的 → 关注的人 is accounts only, which every other channel leaves out. */
+    @Test
+    fun douyinMineListsTheAccountsFollowed() {
+        val mine = ChannelTab("mine", "我的", ChannelKind.MINE)
+        val picks = ChannelTab("picks", "精选", ChannelKind.GRID)
+        val page = FeedPage(items = List(13) { MediaCard(Mode.DOUYIN, "user:sec$it", "创作者$it") })
+        fun shown(tab: ChannelTab) = phoneBrowseSections(Mode.DOUYIN, tab, listOf(picks, mine), page, 13, false)
+            .filterIsInstance<PhoneBrowseSection.Grid>().flatMap { it.items }
+
+        assertEquals(page.items, shown(mine))
+        assertTrue(shown(picks).isEmpty())
+    }
+
     @Test
     fun top10RanksRenrenByScoreAndNeedsMoreThanTenCards() {
         val tab = ChannelTab("hot", "热播", ChannelKind.GRID)
@@ -233,10 +257,53 @@ class PhoneBrowseUiTest {
         assertTrue(phoneGridColumns(PhoneCardStyle.DRAMA_POSTER, 900.dp) > 3)
     }
 
+    @Test fun xhsPosterAllowsThreeTitleLines() {
+        val title = "小红书发现页很长的帖子标题".repeat(5)
+        compose.setContent { DramaPosterCard(MediaCard(Mode.of("xhs"), "note", title), "", Modifier.width(108.dp)) }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(title).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(3, layouts.single().lineCount)
+    }
+
+    /** #1707: what a followed drama or 出品方 has new shows on its card, in either 红果 layout. */
+    @Test fun followedHongguoCardsSayWhatIsNew() {
+        val card = MediaCard(Mode.HONGGUO, "1", "幻漫剧场", extra = buildJsonObject { put("update", "上新2部") })
+        compose.setContent {
+            Column {
+                DramaPosterCard(card, "", Modifier.width(108.dp))
+                HongguoCompactRow(card, "")
+            }
+        }
+        compose.onAllNodesWithText("上新2部").assertCountEquals(2)
+    }
+
     @Test fun longPressRemovesOnlyTheSelectedRecentBook() = removeRecentBook(tv = false)
 
     @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
     @Test fun tvMenuRemovesOnlyTheSelectedRecentBook() = removeRecentBook(tv = true)
+
+    /** #1679: 红果's 最近观看 deletes a record from the phone's long-press sheet, as the TV's menu does. */
+    @Test fun longPressDeletesADramaFromHongguoRecent() {
+        val dramas = listOf(MediaCard(Mode.HONGGUO, "1", "春风"), MediaCard(Mode.HONGGUO, "2", "夏雨"))
+        core.route = { req, _ ->
+            when (req.requestUrl!!.encodedPath) {
+                "/api/v1/modes/hongguo/channels" -> PhoneTestCore.json("""{"channels":[{"id":"track","title":"追剧","kind":"grid"}]}""")
+                "/api/v1/modes/hongguo/feed" -> PhoneTestCore.json(CoreJson.encodeToString(FeedPage(items = dramas)))
+                else -> null
+            }
+        }
+        val vm = core.readyVm(Mode.HONGGUO)
+        val key = vm.feedKey(Mode.HONGGUO, "track")
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        core.await { vm.feeds[key]?.load is Load.Ready }
+        compose.runMain { vm.setFilter("track", "recent") }
+        core.await { vm.isHongguoRecent(key) && vm.feeds[key]?.load is Load.Ready }
+        compose.onNodeWithText("春风").performTouchInput { longClick() }
+        compose.onNodeWithText("从历史记录移除").performClick()
+        core.await { vm.feeds[key]?.load?.valueOrNull?.items == dramas.drop(1) }
+        val sent = core.requests.single { it.first.method == "DELETE" }.first.requestUrl!!
+        assertEquals("hongguo" to "1", sent.queryParameter("source") to sent.queryParameter("id"))
+    }
 
     private fun removeRecentBook(tv: Boolean) {
         val books = listOf(MediaCard(Mode.FANQIE, "1", "春风"), MediaCard(Mode.FANQIE, "2", "夏雨"))

@@ -95,7 +95,7 @@ func TestSettings(t *testing.T) {
 		t.Fatalf("抖音 playback speed: %v", a.playSpeed())
 	}
 	a.setVolume(0.4, false) // as the bar's volume
-	a.setDanmakuStyle(danmakuStyle{Speed: 0.75, Size: 21, Weight: dmWeightMedium, Stroke: dmStrokeThick, Opacity: 0.75, Area: 0.75})
+	a.setDanmakuStyle(danmakuStyle{Speed: 0.75, Size: 21, Weight: dmWeightMedium, Stroke: dmStrokeThick, Opacity: 0.75, Area: 0.75, OffSubs: true})
 	tt.Frame()
 	flushTestSettings(t, a)
 	b, err := os.ReadFile(file)
@@ -107,7 +107,7 @@ func TestSettings(t *testing.T) {
 	if !next.autoNext || next.volume != 0.4 || next.playSpeed() != 2 || next.dmOff {
 		t.Fatalf("read back: %+v", next.current())
 	}
-	if got := next.danmakuStyle(); got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightMedium || got.Stroke != dmStrokeThick || got.Opacity != 0.75 || got.Area != 0.75 {
+	if got := next.danmakuStyle(); got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightMedium || got.Stroke != dmStrokeThick || got.Opacity != 0.75 || got.Area != 0.75 || !got.OffSubs {
 		t.Fatalf("danmaku style read back: %+v", got)
 	}
 }
@@ -222,7 +222,7 @@ func TestSeeThroughMenuAndSlider(t *testing.T) {
 	a.alwaysOnTop = false
 	a.openSettings(settingsLook)
 	tt.Frame()
-	if !tt.HasText("透明度") || !tt.HasText("0%") {
+	if !tt.HasText("主窗口透明度") || !tt.HasText("0%") {
 		t.Fatalf("settings 外观与窗口: %q", tt.Texts())
 	}
 	tvClickScrolled(t, a, tt, "窗口透明度")
@@ -934,7 +934,7 @@ func TestSettingsTrayHints(t *testing.T) {
 		tt := newTester(a)
 		tt.Frame()
 		for _, note := range []string{
-			"关窗后应用留在托盘，默认暂停播放。点击托盘图标恢复窗口，右键可退出",
+			"关窗后应用留在托盘，默认暂停播放。点击托盘图标恢复窗口，右键可退出。小窗开着时，关窗总会缩到托盘，小窗接着播",
 			"最小化时可按设置暂停或打开小窗。缩到托盘后，任务栏图标会隐藏，第三方 Dock 也可能不再显示窗口",
 			"适合听音乐。关闭或最小化到托盘后继续在后台播放，不会自动暂停或打开小窗",
 		} {

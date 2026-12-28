@@ -87,10 +87,11 @@ type commentLiker interface {
 	LikeComment(ctx context.Context, req CommentLikeRequest) error
 }
 
-// commentTranslator puts a comment's text into Chinese (POST
-// /modes/{mode}/comments/translate); its comments say which are Translatable.
+// commentTranslator puts texts into Chinese (POST
+// /modes/{mode}/comments/translate), "" where it could not; none of those it
+// gets is Chinese already. Its comments say which are Translatable.
 type commentTranslator interface {
-	TranslateComment(ctx context.Context, text string) (string, error)
+	TranslateTexts(ctx context.Context, texts []string) ([]string, error)
 }
 
 // accountSwitcher keeps several logins of a mode (/auth/{mode}/accounts);

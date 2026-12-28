@@ -594,6 +594,9 @@ internal class ShortMoreActions(
     /** 隐藏进度条 (#1500), null where the setting does not apply. */
     val progressHidden: Boolean?,
     val onProgressHidden: (Boolean) -> Unit,
+    /** 界面显隐与防烧屏's 显示作者与简介, turned around (#1673). */
+    val captionHidden: Boolean,
+    val onCaptionHidden: (Boolean) -> Unit,
     val onDownload: (() -> Unit)?,
     val onDownloadCover: (() -> Unit)?,
     val onShare: () -> Unit,
@@ -672,6 +675,7 @@ internal fun PhoneShortMoreSheet(
             actions.progressHidden?.let { hidden ->
                 PhoneChip("隐藏进度条", hidden, { sheet.dismiss { actions.onProgressHidden(!hidden) } })
             }
+            PhoneChip("隐藏作者与标题", actions.captionHidden, { sheet.dismiss { actions.onCaptionHidden(!actions.captionHidden) } })
             actions.danmaku?.invoke()
             SheetSection("画面缩放")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1928,7 +1928,7 @@ func serveRemuxedTS(w http.ResponseWriter, r *http.Request, ts []byte, plan *tsF
 
 // rewritePlaylist probes the first segment when the HLS variant's codec is unknown.
 func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText string, base *url.URL, proxyAddr, token string) string {
-	if !enableHEVCToFMP4 || route.passthrough {
+	if !enableHEVCToFMP4 || route.passthrough || route.responseTransform != nil {
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
 	if strings.Contains(playlistText, "#EXT-X-STREAM-INF:") {

@@ -24,7 +24,7 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
     /// an author token; the others show a name search.
     private static let creatorFeedSources: Set<ModeID> = [.douyin, .bili, .youtube, .tiktok]
     private var hasCreatorFeed: Bool {
-        (Self.creatorFeedSources.contains(source) || !authorToken.isEmpty) && !store.usesMockData && !authorId.isEmpty
+        (Self.creatorFeedSources.contains(source) || !authorToken.isEmpty || authorId.hasPrefix(DetailProducer.idPrefix)) && !store.usesMockData && !authorId.isEmpty
     }
     private var isDouyinStyle: Bool { source == .douyin || source == .tiktok }
     /// Bilibili and YouTube creators post 16:9 videos; Douyin and TikTok post portrait ones.

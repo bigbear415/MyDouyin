@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -790,7 +791,6 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 			if b.partitionID == 0 {
 				a.biliRecSourceToggle(c, b, "home")
 			}
-			a.biliFilterManageButton(c, b, "home")
 			a.biliGridDensityBar(c, "home")
 
 			refreshLabel := onOff(l.loading && len(l.items) == 0, "刷新中", "换一换")
@@ -833,7 +833,6 @@ func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
 	ui.Row(c.Key("bili-popular-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("综合热门")).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong)
 		ui.Text(c, tl("当前全站热度飙升视频")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
-		a.biliFilterManageButton(c, b, "popular")
 		a.biliGridDensityBar(c, "popular")
 	})
 
@@ -921,12 +920,13 @@ func (b *biliApp) gridCover(url string) *ui.Bitmap {
 // duration and optional overlay badges/progress, title, compact footer lines,
 // and an optional top-right cover action (such as 稍后再看's remove button).
 type biliWideCard struct {
-	key   string
-	video bili.Video
-	spec  biliGridSpec
-	mark  func() // over the cover
-	foot  func() // under the title
-	aside func() // top-right cover action overlay
+	key     string
+	video   bili.Video
+	spec    biliGridSpec
+	watched float32 // as its list says; 0 goes by this machine's record
+	mark    func()  // over the cover
+	foot    func()  // under the title
+	aside   func()  // top-right cover action overlay
 }
 
 // biliWideCardView draws wc as a vertical 16:9 grid card matching the active
@@ -976,6 +976,7 @@ func (a *app) biliWideCardView(c *ui.Context, b *biliApp, wc biliWideCard) bool 
 				if wc.mark != nil {
 					wc.mark()
 				}
+				watchBar(c, cmp.Or(wc.watched, a.watchedOn(hub.Bili, wc.video.BVID, 0)), pal.accent)
 			})
 			if coverBtn.Clicked() {
 				if !a.browserHandleCardClick(coverBtn, openInTab) {
@@ -1253,10 +1254,22 @@ func (a *app) biliSearchView(c *ui.Context, b *biliApp, p *biliPage) {
 }
 
 func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
-	l := p.userResults
-	if l == nil {
+	if p.userResults == nil {
 		return
 	}
+	a.biliUserRows(c, b, "bili-user-search:"+p.query, p.userResults, biliUserWords{"搜索 UP 主中…", "没有找到相关 UP 主", "没有更多 UP 主了"}, func(reset bool) {
+		a.biliLoadSearchUsers(p, reset)
+	}, func(u bili.SearchUser) string {
+		return fmt.Sprintf("粉丝 %s · 投稿 %d", biliCount(u.Fans), u.Videos)
+	})
+}
+
+// biliUserWords is what the foot of a list of UPs says.
+type biliUserWords struct{ loading, empty, end string }
+
+// biliUserRows lists l's UPs, each opening their space, with facts, if any,
+// under the name and the signature.
+func (a *app) biliUserRows(c *ui.Context, b *biliApp, key string, l *biliUserList, words biliUserWords, load func(reset bool), facts func(bili.SearchUser) string) {
 	winW, _ := a.roomSize(c)
 	inset := biliFeedMargin(winW - a.pageLeft())
 	nItems := len(l.items)
@@ -1269,24 +1282,24 @@ func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
 		return l.items[row].MID
 	}
 	a.registerBackToTopList(&l.list)
-	ui.List(c.Key("bili-user-search:"+p.query), &l.list, totalRows, func(row int) {
+	ui.List(c.Key(key), &l.list, totalRows, func(row int) {
 		if row >= nItems-3 && l.hasMore && !l.loading && l.err == "" {
-			a.biliLoadSearchUsers(p, false)
+			load(false)
 		}
 		if row == nItems {
 			ui.Column(c.Key("buser-foot")).Padding(16, inset, 32, inset).AlignItems(ui.Center).Children(func() {
 				if l.err != "" {
-					a.biliErrorBanner(c, "search-user", l.err, func() { a.biliLoadSearchUsers(p, nItems == 0) })
+					a.biliErrorBanner(c, key, l.err, func() { load(nItems == 0) })
 					return
 				}
 				txt := ""
 				switch {
 				case l.loading:
-					txt = "搜索 UP 主中…"
+					txt = words.loading
 				case l.loaded && nItems == 0:
-					txt = "没有找到相关 UP 主"
+					txt = words.empty
 				case l.loaded && !l.hasMore:
-					txt = "没有更多 UP 主了"
+					txt = words.end
 				}
 				if txt != "" {
 					ui.Text(c, tl(txt)).FontSize(12.5).TextColor(pal.faint)
@@ -1324,7 +1337,9 @@ func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
 					if u.Sign != "" {
 						ui.Text(c, tl(u.Sign)).FontSize(12.5).TextColor(pal.muted).SingleLine()
 					}
-					ui.Text(c, tl(fmt.Sprintf("粉丝 %s · 投稿 %d", biliCount(u.Fans), u.Videos))).FontSize(12).TextColor(pal.faint).SingleLine()
+					if facts != nil {
+						ui.Text(c, tl(facts(u))).FontSize(12).TextColor(pal.faint).SingleLine()
+					}
 				})
 			})
 			if btn.Clicked() && !a.browserHandleCardClick(btn, openSpaceInTab) {
@@ -1527,6 +1542,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 			} else if !spec.batchMode {
 				a.biliCardPreview(c, b, coverWrap, v)
 			}
+			watchBar(c, a.watchedOn(hub.Bili, v.BVID, 0), pal.accent)
 			if spec.batchMode {
 				boxBg := onOff(spec.selected, pal.accent, ui.RGBA(0, 0, 0, 0.52))
 				boxBd := onOff(spec.selected, pal.accent, ui.RGBA(255, 255, 255, 0.78))

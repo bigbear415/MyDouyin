@@ -98,7 +98,11 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(page.items.first?.isAuthor, true)
         XCTAssertEqual(page.items.first?.liked, true)
         XCTAssertEqual(page.items.first?.translatable, true)
-        XCTAssertEqual(try decode(CoreCommentTranslation.self, "commentTranslation").text, "讲得真透彻！")
+        let sources = try decode(CoreFanqieSources.self, "fanqieSources")
+        XCTAssertEqual(sources.added, 1)
+        XCTAssertEqual(sources.sources.first?.name, "演示书源")
+        XCTAssertTrue(sources.sources.first?.readable == true && sources.sources.first?.enabled == true)
+        XCTAssertEqual(try decode(CoreCommentTranslation.self, "commentTranslation").texts, ["讲得真透彻！"])
         XCTAssertEqual(page.items.first?.segments.map(\.kind), ["text", "emote"])
         XCTAssertEqual(page.items.first?.replies.first?.segments.first?.text, "@观众")
         XCTAssertEqual(page.total, 26000)
@@ -116,6 +120,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(session.sessionId, "sess-1")
         XCTAssertEqual(session.streamType, "hls")
         XCTAssertEqual(session.volumeGain, 0.75)
+        XCTAssertEqual(session.aiNotice, "作者声明：内容由 AI 生成")
         XCTAssertEqual(session.qualities, [CoreQuality(id: "80", label: "1080P 高清", active: true)])
         XCTAssertEqual(session.audioQualities.map(\.id), ["30251", "30280"])
         XCTAssertEqual(session.subtitles.first?.format, "vtt")
@@ -151,8 +156,10 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(settings.biliAudioQuality, "flac")
         XCTAssertTrue(settings.biliSponsor)
         XCTAssertEqual(settings.biliSponsorServer, "https://bsb.example.com")
+        XCTAssertEqual(settings.biliSponsorPolicy, ["intro": "manual", "filler": "off"])
         XCTAssertEqual(settings.hiddenModes, ["tiktok"])
         XCTAssertEqual(settings.danmakuBlock, ["剧透"])
+        XCTAssertTrue(settings.danmakuBehindHeader && settings.showAINotice)
         XCTAssertEqual(settings.knownModes.count, 12)
         XCTAssertTrue(settings.knownModes.contains(ModeID(rawValue: "weread")), "微信读书 is a known mode since it merged")
 
@@ -181,6 +188,8 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(held.code, "need_verify")
         XCTAssertEqual(held.verify?.pageUrl, "https://www.douyin.com/user/self")
         XCTAssertTrue(held.verify?.probeUrl.contains("/aweme/v1/web/comment/list/reply/") == true)
+        XCTAssertEqual(held.verify?.probeHeaders, ["bd-ticket-guard-version": "2"])
+        XCTAssertEqual(held.verify?.unsigned, true)
     }
 
     @MainActor
@@ -554,7 +563,7 @@ final class CoreContractTests: XCTestCase {
 
     func testSettingsRoundTrip() throws {
         let core = try decode(CoreSettings.self, "settings")
-        XCTAssertTrue(core.skipAds && core.douyinFilter.skipCommerce && core.douyinFilter.adsInPicks)
+        XCTAssertTrue(core.skipAds && core.douyinFilter.skipCommerce && core.douyinFilter.adsInPicks && core.douyinFilter.skipPhotos)
         let app = CoreMediaRepository.appSettings(from: core, local: AppSettings())
         XCTAssertEqual(app.defaultMode, .tvbox)
         XCTAssertEqual(app.hiddenModes, [.tiktok])
@@ -563,6 +572,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(app.shortVideoScale, .fitCenter)
         XCTAssertTrue(app.hideTVBoxDisk)
         XCTAssertFalse(app.youtubeSignedPlay)
+        XCTAssertTrue(app.isIncognito(.douyin) && !app.isIncognito(.bili), "B 站 is set apart from 无痕模式 (#1645)")
         XCTAssertEqual(CoreMediaRepository.coreSettings(from: app, base: core), core, "core → app → core keeps every field")
 
         var edited = AppSettings()

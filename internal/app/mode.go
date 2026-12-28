@@ -983,6 +983,7 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 	a.recordGroupMode(out)
 	a.split.prev = a.mode
 	a.mode = next
+	a.restorePlatformVolume(next)
 	if next.isPlugin() {
 		a.activePluginID = a.resolvePluginID(next)
 	} else {

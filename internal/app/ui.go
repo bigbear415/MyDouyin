@@ -635,6 +635,17 @@ func (a *app) view(c *ui.Context) {
 	if a.gesture.held {
 		c.OnShortcut(0, ui.KeyEscape, a.gesture.cancel)
 	}
+	if a.liveFullscreenCompose {
+		c.OnShortcut(0, ui.KeyEscape, a.closeLiveFullscreenCompose)
+	} else if a.videoFull() && a.liveChat != nil && !textFocused {
+		if s := a.shownVideo(); s != nil && s.v.Live != nil {
+			c.OnShortcut(0, ui.KeyEnter, func() {
+				if !c.ShortcutRepeated() {
+					a.toggleLiveFullscreenCompose(c)
+				}
+			})
+		}
+	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
 	// Before the player's ?, which it takes while 界面快捷键提示 are on (#1004).
 	a.keyHintKeys(c, modalOpen || textFocused)
@@ -693,7 +704,7 @@ func (a *app) view(c *ui.Context) {
 	a.browserWindowKeys(c, modalOpen, textFocused)
 	if !a.browser.on {
 		a.windowPinKeys(c, true, a.toggleAlwaysOnTop)
-		a.windowSeeThroughKeys(c, true, false)
+		a.windowSeeThroughKeys(c, false)
 	}
 	a.windowZoomKeys(c, false)
 	a.openSettingsKeys(c, modalOpen, textFocused)
@@ -2198,6 +2209,7 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 				ui.Text(c, tl(count(v.Likes))).FontSize(12).FontWeight(500).TextColor(white).Margin(0, 0, 0, 4).Grow(1)
 				ui.Text(c, tl(lengthLabel(v))).FontSize(12).FontWeight(500).TextColor(white)
 			})
+			watchBar(c, a.dyWatched(p, v), pal.accent)
 		})
 		title := ui.Text(c, tl(v.Desc)).FontSize(14).TextColor(pal.text).MaxLines(2)
 		if b.Hovered() {
@@ -2251,6 +2263,8 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 		})
 		if previewing {
 			previewControls(c, &a.pickPrev.paused, &a.pickPrev.sound, a.sync)
+		} else {
+			watchBar(c, a.dyWatched(p, v), pal.accent)
 		}
 		a.dislikeButton(c, p, 0, b.Hovered())
 	})
@@ -2592,7 +2606,8 @@ func (a *app) stage(c *ui.Context, p *page) {
 	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativeVideoReady(p.list[p.idx].vp) || nativeVideoReady(a.clipPlayer(p.list[p.idx]))) {
 		box.Background(ui.Color{})
 	}
-	stageW := box.LayoutBounds().W // the wheel's halves (#972), in its own units as ev.X
+	stageBounds := box.LayoutBounds()
+	stageW, stageH := stageBounds.W, stageBounds.H // wheel split halves (#972, #1647), in ev's local units
 	box.HandleInput(func(ev ui.InputEvent) bool {
 		if a.windowWheel(ev) {
 			return true
@@ -2617,7 +2632,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		// 播放画面鼠标滚轮 (#972): this half of the picture turns the sound,
 		// as the volume keys do, a trackpad's swipe smoothly.
-		if !sideways && a.stageWheel.volumeAt(ev.X, stageW, ev.Mods&ui.Alt != 0) {
+		if !sideways && a.stageWheel.volumeAtPoint(ev.X, stageW, ev.Y, stageH, ev.Mods&ui.Alt != 0) {
 			if d, ok := a.wheelVolume(ev); ok {
 				a.nudgeVolume(d)
 			}
@@ -2667,6 +2682,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 			return
 		}
 		s := p.list[p.idx]
+		if a.liveFullscreenCompose && (!a.videoFull() || s.v.Live == nil || a.liveChat == nil) {
+			a.closeLiveFullscreenCompose()
+		}
 		bounds := box.Bounds()
 		if bounds.W > 0 && bounds.H > 0 {
 			a.pictureBounds = bounds
@@ -2687,7 +2705,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		overBar := over && bounds.H > 0 && py >= bounds.H-barH-6
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
-		pinned := (!a.clear && (a.keepOverlay || s.descOpen)) || a.paused || a.dragging || a.listen || a.pipOn ||
+		pinned := (!a.clear && (a.keepOverlay || s.descOpen)) || a.paused || a.dragging || a.listen || a.pipOn || a.liveFullscreenCompose ||
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.subtitleOpen || a.chaptersOpen || a.scaleOpen || a.barMoreOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || a.theater && c.Focused(a.searchBox) || overBar || overOverlay
@@ -2845,6 +2863,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 				a.liveLotteryBadge(c, a.liveChat.lottery)
 			}
 		}
+		if !a.clear && !s.v.IsReplay() && alpha > 0.01 {
+			// The whole height, so that no edge shows where the bar's own begins.
+			ui.Box(c.Key("rail-shade")).Absolute().Top(0).Bottom(0).Right(0).Width(railShadeW).PassThrough().
+				Opacity(alpha).Gradient(railShade.Alpha(0), railShade, 90)
+		}
 		// Lay the overlays out in the space left by the controls in this frame,
 		// including while the comments panel animates the stage width.
 		ui.Column(c.Key("stage-hud")).Absolute().Top(0).Bottom(0).Left(0).Right(0).PassThrough().Children(func() {
@@ -2876,6 +2899,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 				a.controls(c, s, at, bounds.W, alpha, wantControls, controls)
 			}
 		})
+		if a.liveFullscreenCompose {
+			a.liveFullscreenCommentInput(c, bounds.W, barH)
+		}
 		a.stageHUD.overlayHovered = overlayHovered
 		if overOverlay && !overlayHovered {
 			c.After(controlsHideAfter)
@@ -3069,6 +3095,12 @@ func (a *app) briefCaption(s *slot, alpha float32, active bool) bool {
 
 var captionShade = ui.RGBA(0, 0, 0, 0.55)
 
+// railShade darkens the video toward its right edge, under the rail, whose
+// white icons and counts a white picture otherwise swallows (#1672).
+var railShade = ui.RGBA(0, 0, 0, 0.62)
+
+const railShadeW = 180
+
 func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, active bool) bool {
 	if isLocalVideo(s.v) {
 		return a.localCaption(c, s, stageH, alpha, active)
@@ -3161,6 +3193,10 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 					a.toggleVideoSheet(s, sheetTabMix)
 				}
 			}
+			if !compact && a.mode == modeDouyin && s.v.Live == nil && s.v.Music.ID != "" {
+				ui.Box(c).Grow(1)
+				a.musicChip(c, s, &hovered)
+			}
 		})
 		a.ttEnsureAutoDesc(s)
 		bilingualCaption := a.isTikTok() && a.ttAutoTranslate && !compact
@@ -3175,8 +3211,7 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 		if bilingualCaption && s.descShowTrans && ttDiffersFromOriginal(s.v.Desc, s.descTrans) {
 			stageH -= 42
 		}
-		music := a.mode == modeDouyin && s.v.Live == nil && s.v.Music.ID != ""
-		if !compact && (s.v.Mix.ID != "" || music) {
+		if !compact && s.v.Mix.ID != "" {
 			stageH -= 38
 		}
 		a.captionDesc(c, p, s, descText, a.isTikTok(), stageH, &hovered)
@@ -3200,7 +3235,7 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 				a.toggleDescTranslation(s)
 			}
 		}
-		mix := func() {
+		if !compact && s.v.Mix.ID != "" {
 			m := s.v.Mix
 			text := "合集 · " + m.Name
 			if m.Episode > 0 {
@@ -3219,25 +3254,9 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 				ui.Icon(c, iconLayers).Size(14, 14).TextColor(white)
 				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(500).TextColor(white).SingleLine()
 			})
-			if music { // they share the row
-				b.Shrink(1).MinWidth(0).Margin(0)
-			}
 			if b.Clicked() { // 合集 beside the video, as the avatar opens TA的作品 (#266)
 				a.toggleVideoSheet(s, sheetTabMix)
 			}
-		}
-		switch {
-		case compact:
-		case music:
-			ui.Row(c.Key("mix-music")).Gap(10).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
-				if s.v.Mix.ID != "" {
-					mix()
-				}
-				ui.Box(c).Grow(1)
-				a.musicChip(c, s, &hovered)
-			})
-		case s.v.Mix.ID != "":
-			mix()
 		}
 	})
 	return hovered
@@ -3478,6 +3497,9 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 			groups[1] = group("danmaku-group").Children(func() {
 				if live {
 					if chat := a.liveChat; chat != nil {
+						if a.videoFull() && chip(c.Key("live-comment"), "发弹幕", a.liveFullscreenCompose).Clicked() {
+							a.toggleLiveFullscreenCompose(c)
+						}
 						if chip(c.Key("live-danmaku"), "弹幕", a.dmShows(a.shortMode())).Clicked() {
 							a.toggleStageDanmaku(a.shortMode())
 							s.clearDanmaku()
@@ -3746,7 +3768,7 @@ func (a *app) pipView(c *ui.Context) {
 		a.volumeKeys(c, false, func(d float64) { a.liveNudgeCellVolume(ls, d) })
 	}
 	a.windowPinKeys(c, false, a.togglePipAlwaysOnTop)
-	a.windowSeeThroughKeys(c, false, true)
+	a.windowSeeThroughKeys(c, true)
 	t := *ui.DarkTheme()
 	t.Inverse, t.InverseText = t.Text, t.Background // keep tooltip text opaque over the transparent video surface
 	t.Background = ui.Color{}
@@ -4004,8 +4026,10 @@ func (a *app) pipView(c *ui.Context) {
 				ui.Row(c).Wrap().GapX(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 					a.pipShapeButton(c)
 					pipPinLabel := onOff(a.pipPinned(), "取消置顶", "窗口置顶")
-					if iconButton(c.Key("pip-pin"), onOff(a.pipPinned(), iconPinFilled, iconPin), 16, onOff(a.pipPinned(), vid.accent, white), pipPinLabel).
-						Tooltip(tl(pipPinLabel)).Clicked() {
+					pin := iconButton(c.Key("pip-pin"), onOff(a.pipPinned(), iconPinFilled, iconPin), 16, onOff(a.pipPinned(), vid.accent, white), pipPinLabel).
+						Tooltip(tl(onOff(a.pipPinned(), "取消置顶，右键调透明度", "窗口置顶，右键调透明度")))
+					seeThroughMenu(pin, a.pipSeeThrough, a.pickPipSeeThrough)
+					if pin.Clicked() {
 						a.togglePipAlwaysOnTop()
 					}
 					through := a.pipThroughLabel()
@@ -5103,12 +5127,18 @@ func (a *app) progress(c *ui.Context, s *slot, at, of time.Duration) {
 
 // toggleChip is a switch of the bar with its name, as Douyin's 连播 and 清屏.
 func toggleChip(c *ui.Context, label string, on bool) ui.Element {
+	return toggleChipIn(c, label, on, vid.accent, white)
+}
+
+// toggleChipIn is toggleChip in the colors of what it is on: over a picture
+// those are vid's and white, on a page the theme's.
+func toggleChipIn(c *ui.Context, label string, on bool, accent, ink ui.Color) ui.Element {
 	b := ui.ButtonBase(c).Height(28).PaddingX(6).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(tl(label)).Role(ui.RoleSwitch).Checked(on)
 	if b.Hovered() {
-		b.Background(ui.RGBA(255, 255, 255, 0.1))
+		b.Background(ink.Alpha(0.1))
 	}
 	return b.Children(func() {
-		track := onOff(on, vid.accent, ui.RGBA(255, 255, 255, 0.3))
+		track := onOff(on, accent, ink.Alpha(0.3))
 		ui.Box(c).Width(26).Height(15).Draw(func(p *ui.Painter, r ui.Rect) {
 			// Laid out as two boxes, the track's and the knob's edges each
 			// round to a device pixel of their own: at 2x with 界面大小 110%
@@ -5122,7 +5152,7 @@ func toggleChip(c *ui.Context, label string, on bool) ui.Element {
 			d := y1 - y0 - 2*inset
 			p.Fill(ui.Rect{X: onOff(on, x1-inset-d, x0+inset), Y: y0 + inset, W: d, H: d}, white, d/2)
 		})
-		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(onOff(on, white, ui.RGBA(255, 255, 255, 0.75)))
+		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(onOff(on, ink, ink.Alpha(0.75)))
 	})
 }
 
@@ -5218,7 +5248,7 @@ func (a *app) speakerButton(c *ui.Context) ui.Element {
 			if a.volume == 0 {
 				a.volume = 0.5
 			}
-			a.setVolume(a.volume, false)
+			a.setVolumeManually(a.volume, false)
 		} else {
 			a.setVolume(a.volume, true)
 		}
@@ -5233,7 +5263,7 @@ func (a *app) volumeButton(c *ui.Context) {
 	a.volumeMenu(c, "volume-menu", b, &a.volumeOpen, a.nudgeVolume, func() {
 		if v, ok := a.volumeControl(c, "volume", "音量大小", a.loudness(), &a.bar().held); ok {
 			a.unmuteShownVideo() // #980
-			a.setVolume(v, false)
+			a.setVolumeManually(v, false)
 		}
 	})
 }
@@ -5705,8 +5735,13 @@ func videoURL(v dy.Video) string {
 }
 
 // lengthLabel is what a card says of v's length: 图文 · 9 for a post of
-// pictures, which has none, 实况 · 9 where one of them is 实况.
+// pictures, which has none, 实况 · 9 where one of them is 实况. A work only
+// its author sees says 私密 first.
 func lengthLabel(v dy.Video) string {
+	if v.Private {
+		v.Private = false
+		return "私密 · " + lengthLabel(v)
+	}
 	if !v.IsAlbum() {
 		return clock(v.Duration)
 	}
@@ -6625,7 +6660,7 @@ func (a *app) sheetVideoList(c *ui.Context, sh *sheet, t sheetTab, panelW float3
 			watched := a.isMixEpisodeWatched(vMix)
 			b = a.mixSideRow(c, fmt.Sprint(i), vMix, lead, a.img.getSized(v.Cover, thumbEdge), lengthLabel(v), panelW, v.ID == sh.v.ID, watched)
 		} else {
-			b = sideRow(c, fmt.Sprint(i), v.Desc, true, a.img.getSized(v.Cover, thumbEdge), lengthLabel(v), panelW, v.ID == sh.v.ID, func() {
+			b = sideRow(c, fmt.Sprint(i), v.Desc, true, a.img.getSized(v.Cover, thumbEdge), lengthLabel(v), a.dyWatched(a.cur(), v), panelW, v.ID == sh.v.ID, func() {
 				subLine(c, tl(lead)+a.remark(v.AuthorID), v.Likes)
 			})
 		}
@@ -7146,7 +7181,7 @@ func playingBarHeights(now time.Time, moving bool) [3]float32 {
 // lists them: B 站's 选集 and 相关推荐 and 抖音's 相关推荐 alike. Its cover,
 // where it has one, with length on it, near half the row; the title in two
 // lines beside it, and sub under that; the one playing tinted.
-func sideRow(c *ui.Context, key, title string, hasCover bool, cover *ui.Bitmap, length string, panelW float32, active bool, sub func()) ui.Element {
+func sideRow(c *ui.Context, key, title string, hasCover bool, cover *ui.Bitmap, length string, watched, panelW float32, active bool, sub func()) ui.Element {
 	thumbW := float32(int(min(max((panelW-36)*0.46, 132), 184)))
 	btn := ui.ButtonBase(c.Key(key)).Row().FillWidth().Padding(8, 10).Gap(12).Radius(8).
 		AlignItems(ui.Start).Justify(ui.Start).FocusRing(false).Label(tl(title))
@@ -7166,6 +7201,9 @@ func sideRow(c *ui.Context, key, title string, hasCover bool, cover *ui.Bitmap, 
 					ui.Box(c).Absolute().Right(5).Bottom(5).Padding(1, 5).Radius(4).Background(ui.RGBA(0, 0, 0, 0.72)).Children(func() {
 						ui.Text(c, tl(length)).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 					})
+				}
+				if !active {
+					watchBar(c, watched, pal.accent)
 				}
 			})
 		}

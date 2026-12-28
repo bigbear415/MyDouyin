@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 /** One JSON configuration for every boundary with the Go core (verified by ContractJsonTest). */
@@ -407,6 +408,8 @@ data class PostBody(val title: String = "", val blocks: List<PostBlock>, val ima
 data class HongguoUpdatesResult(
     val checked: Int = 0,
     val updated: Int = 0,
+    /** The 出品方 followed that put out dramas not seen yet (#1707). */
+    val producers: Int = 0,
 )
 
 @Serializable
@@ -467,6 +470,8 @@ data class RouteOption(
     val id: String,
     val name: String = id,
     val active: Boolean = false,
+    /** The playing video's number in a 抖音 合集, 0 for unknown (#1687). */
+    val episode: Int = 0,
     /** An inactive route's list when the core sends it along, as Bili's 合集 beside 选集 (#699). */
     val episodes: List<Episode> = emptyList(),
 )
@@ -546,6 +551,8 @@ data class PlaySession(
     val pubTime: String = "",
     /** The region it was posted from, as "广东"; empty where the site names none. */
     val ipLabel: String = "",
+    /** 抖音's words that AI made it or may have, as "作者声明：内容由 AI 生成"; empty for none (#1685). */
+    val aiNotice: String = "",
     val isLive: Boolean = false,
     val isVertical: Boolean = false,
     val aspectRatio: Float = 16f / 9f,
@@ -624,8 +631,26 @@ data class ProgressReport(
     val episodeId: String = "",
 )
 
+/** The 抖音 合集 a video belongs to; its id is also the feed channel of its episodes. */
+internal val PlaySession.douyinMix: RouteOption?
+    get() = routes.firstOrNull { source == Mode.DOUYIN && it.id.startsWith("mix:") }
+        ?.let { if (it.active) it.copy(episode = currentEpisodeIndex + 1) else it }
+
+/** "合集 · 某某某 · 第3集", as iOS has it. */
+internal val RouteOption.mixLabel: String
+    get() = listOfNotNull("合集", name.takeIf { it != "合集" }, episode.takeIf { it > 0 }?.let { "第${it}集" }).joinToString(" · ")
+
 internal val PlaySession.isDouyinShortVideo: Boolean
     get() = source == Mode.DOUYIN && !isLive && episodes.size <= 1 && !id.startsWith("mix:")
+
+/**
+ * Swiped through with the phone held one way (#633, 小红书 #1723): 横屏 turns it for one video, and a wide video does
+ * so by itself only under 横屏视频自动横屏播放.
+ */
+internal val PlaySession.turnsForOneVideo: Boolean
+    get() = isDouyinShortVideo || source.isXhs && !isLive
+
+internal val Mode.isXhs: Boolean get() = id == "xhs"
 
 @Serializable
 enum class InteractAction {
@@ -726,6 +751,8 @@ data class CommentPage(
     /** Whether `POST /modes/{mode}/comments` takes a comment here. */
     val canPost: Boolean = false,
     val total: Long = 0,
+    /** Douyin's 大家都在搜 for the video, on the first page (#1683). */
+    val searchWord: String = "",
 )
 
 /** `POST /api/v1/modes/{mode}/comments`: a comment on [id], or with [replyId] a reply in that thread. */
@@ -744,9 +771,9 @@ data class CommentLikeRequest(val id: String, val commentId: String, val like: B
 @Serializable
 data class CommentLikeResult(val liked: Boolean = false)
 
-/** `POST /api/v1/modes/{mode}/comments/translate`: a comment's [text], answered with the Chinese one. */
+/** `POST /api/v1/modes/{mode}/comments/translate`: [texts], answered in Chinese, "" for one that is already or could not be. */
 @Serializable
-data class CommentTranslationText(val text: String)
+data class CommentTranslationTexts(val texts: List<String>)
 
 /** `GET /api/v1/modes/{mode}/emotes`: the comment emote panel's tabs. */
 @Serializable
@@ -874,6 +901,26 @@ data class DownloadItem(
     val updatedAt: String = "",
 )
 
+/** One of 番茄's 自定义书源 (#1652); one not [readable] only finds books. */
+@Serializable
+data class FanqieSource(val id: String, val name: String = "", val baseUrl: String = "", val enabled: Boolean = false, val readable: Boolean = false)
+
+/** What each `/api/v1/fanqie/sources` call answers: the sources as they are then, and how many an import [added]. */
+@Serializable
+data class FanqieSources(val sources: List<FanqieSource> = emptyList(), val added: Int = 0)
+
+@Serializable
+internal data class FanqieSourceImport(val text: String)
+
+@Serializable
+internal data class FanqieSourceUpdate(val enabled: Boolean)
+
+/** A comic's chapter, which the reader opens and no player (#1652). */
+val DownloadItem.isComic: Boolean get() = mediaType == "comic"
+
+/** What one download of a title is counted in. */
+val DownloadItem.unit: String get() = if (isComic) "话" else "集"
+
 /** The seconds left out at either end of each episode of the MyTV title [id] (#1542). */
 @Serializable
 data class TvSkipRule(val id: String, val introSec: Int = 0, val outroSec: Int = 0)
@@ -965,6 +1012,17 @@ val MediaCard.isPhotoNote: Boolean
 val MediaCard.creatorAuthorId: String
     get() = authorId.ifEmpty { if (id.startsWith("user:")) id.removePrefix("user:") else "" }
 
+/** Leads the author id of a 红果 出品方, whose page is a creator feed (#1651). */
+const val PRODUCER_AUTHOR_PREFIX = "producer:"
+
+/** The 出品方 a 红果 drama's detail names: a card its page opens from. */
+val MediaCard.producer: MediaCard?
+    get() = (extra["producer"] as? JsonObject)?.let { p ->
+        val id = p["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val name = p["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (id.isEmpty() || name.isEmpty()) null else MediaCard(source, "user:$id", title = name, author = name, authorId = id)
+    }
+
 /** What a plugin's site asks for to open the author's page (小红书's xsec_token); a plugin that sends one has author pages. */
 val MediaCard.authorToken: String
     get() = extra["authorToken"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -977,7 +1035,7 @@ val MediaCard.relatedSearches: List<String>
 val MediaCard.authorAvatarUrl: String
     get() = if (isUserCard) cover else extra["authorAvatar"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
-/** The update marker attached to a Hongguo followed-drama card after 检查更新. */
+/** The update marker attached to a followed Hongguo drama or 出品方 after 检查更新. */
 val MediaCard.hongguoUpdateBadge: String
     get() = if (source == Mode.HONGGUO) extra["update"]?.jsonPrimitive?.contentOrNull.orEmpty() else ""
 
@@ -1346,6 +1404,9 @@ enum class TapToPause(val label: String) {
     @SerialName("single") SINGLE("单击暂停"),
 }
 
+/** How many pictures a 图文 post has, 0 for anything else: known before its session comes. */
+val MediaCard.photoCount: Int get() = (extra["photoCount"] as? JsonPrimitive)?.intOrNull ?: 0
+
 /**
  * What Douyin 推荐 and App 推荐 leave out, as the desktop's rules of the same names do (#1373): 已屏蔽作者's videos,
  * those with one of [keywords], and how far [TvSettings.skipAds] goes.
@@ -1359,8 +1420,10 @@ data class DouyinFilter(
     val adsInPicks: Boolean = false,
     /** 屏蔽关键词 (#1479), in 精选 as well. The core splits what was typed at its commas. */
     val keywords: List<String> = emptyList(),
+    /** 过滤图文 (#1681). */
+    val skipPhotos: Boolean = false,
 ) {
-    fun rejects(card: MediaCard) = hasKeyword(card) ||
+    fun rejects(card: MediaCard) = hasKeyword(card) || skipPhotos && card.source == Mode.DOUYIN && card.photoCount > 0 ||
         card.source == Mode.DOUYIN && card.authorId.isNotEmpty() && blockedAuthors.any { it.secUid == card.authorId }
 
     /** One of [keywords] is in the caption, its #话题 included, or in the author's name. */
@@ -1405,6 +1468,10 @@ data class TvSettings(
     val danmakuArea: Float = 0.35f,
     /** Most rows danmaku use inside [danmakuArea]; 0 fills the area (#748). */
     val danmakuLines: Int = 0,
+    /** The danmaku of a phone's 推荐 start at the top of the screen, behind its top tabs, rather than under them (#1639, #1700). */
+    val danmakuBehindHeader: Boolean = false,
+    /** 抖音's notice that AI made a video shows under its caption (#1698). */
+    val showAINotice: Boolean = false,
     val danmakuBlock: List<String> = emptyList(),
     @SerialName("subtitles") val subtitlesEnabled: Boolean = true,
     @SerialName("subtitleBilingual") val subtitlesBilingual: Boolean = true,
@@ -1439,6 +1506,8 @@ data class TvSettings(
     val backgroundPlayback: Boolean = false,
     /** 无痕模式 (#1151): plays leave no record and 继续观看 / 观看记录 hide what is there until it is off again. */
     val incognito: Boolean = false,
+    /** The platforms where 无痕模式 differs from [incognito] (#1645); change one with [withIncognito]. */
+    val incognitoSources: Map<Mode, Boolean> = emptyMap(),
     /** 更新线路: the one of [releaseSources] updates and plugins are asked of first, "" for 自动 (#1200). */
     val releaseSource: String = "",
     /** The hosts [releaseSource] may be, from the core. */
@@ -1447,11 +1516,24 @@ data class TvSettings(
     val pluginMarketURLs: List<String> = emptyList(),
     /** 抖音, 红果短剧 and TikTok load anew each time one is switched to, not where they were left (#1154). */
     val refreshOnEnter: Boolean = false,
+    /** TikTok's and YouTube's captions and comments show in Chinese without a tap on each (#1651). */
+    val autoTranslate: Boolean = false,
     /** B站空降助手 (#1140): Core asks [biliSponsorServer], a SponsorBlock-compatible server, for the segments to skip. */
     val biliSponsor: Boolean = false,
     /** Empty until the user sets one: bsbsb.top stopped in 2026-12 (#1108). */
     val biliSponsorServer: String = "",
-)
+    /** What 空降助手 does with each type of segment the user picked for, `auto`, `manual`, `mark` or `off` by SponsorBlock category (#1716). */
+    val biliSponsorPolicy: Map<String, String> = emptyMap(),
+) {
+    fun incognitoFor(mode: Mode): Boolean = incognitoSources[mode] ?: incognito
+
+    /** 无痕模式 switched for [mode] alone. Back at the main switch's state, it follows that again. */
+    fun withIncognito(mode: Mode, on: Boolean): TvSettings =
+        copy(incognitoSources = if (on == incognito) incognitoSources - mode else incognitoSources + (mode to on))
+
+    /** Whether 观看记录 leaves out some platform's records. */
+    val hidesHistory: Boolean get() = incognito || incognitoSources.containsValue(true)
+}
 
 /** Whether 跳过广告带货 leaves [card] out of 推荐 and App 推荐, by the marks the core put on it. */
 fun TvSettings.skipsAd(card: MediaCard): Boolean {
@@ -1459,7 +1541,7 @@ fun TvSettings.skipsAd(card: MediaCard): Boolean {
     return skipAds && card.source == Mode.DOUYIN && (marked("ad") || douyinFilter.skipCommerce && marked("commerce"))
 }
 
-/** What 继续观看 / 观看记录 say while [TvSettings.incognito] hides them (#1151). */
+/** What 继续观看 / 观看记录 say while 无痕模式 hides them (#1151). */
 const val INCOGNITO_HISTORY_NOTE = "无痕模式已开启：不再记录观看进度，已有记录暂时隐藏，在设置里关闭后恢复显示"
 
 @Serializable
@@ -1613,14 +1695,18 @@ data class ErrorDetail(
 /**
  * A read the platform held back for its verification (internal/core/errors.go VerifyChallenge): show [pageUrl],
  * fetch [probeUrl] from it until the answer is no longer held back, then `POST /auth/{mode}/verified` and retry.
- * [probeHeaders] go with the fetch from a page that has no signing keys of its own (#1520).
+ * [probeHeaders] go with the fetch from a page that has no signing keys of its own (#1520). [unsigned] is one the
+ * page would show no captcha for, the login being another device's: only signing in here helps (#1704).
  */
 @Serializable
 data class VerifyChallenge(
     val pageUrl: String = "",
     val probeUrl: String = "",
     val probeHeaders: Map<String, String> = emptyMap(),
-)
+    val unsigned: Boolean = false,
+) {
+    val actionLabel: String get() = if (unsigned) "本机重新登录" else "去验证"
+}
 
 @Serializable
 data class ErrorBody(val error: ErrorDetail = ErrorDetail())

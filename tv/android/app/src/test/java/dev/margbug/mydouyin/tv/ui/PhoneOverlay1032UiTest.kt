@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -145,6 +146,18 @@ class PhoneOverlay1032UiTest {
 
     // ------------------------------------------------------------------ 界面显隐与防烧屏
 
+    /** #1673: 隐藏作者与标题 in the 更多 sheet takes the caption off the picture and leaves the rail. */
+    @Test fun theMoreSheetHidesTheCaptionAndKeepsTheRail() {
+        recommend()
+        compose.onNodeWithTag(SHORT_CAPTION_TAG).assertExists()
+        compose.onNodeWithContentDescription("分享和更多").performClick()
+        compose.idleMain()
+        compose.onNodeWithText("隐藏作者与标题").performScrollTo().performClick()
+        compose.idleMain()
+        compose.onNodeWithTag(SHORT_CAPTION_TAG).assertDoesNotExist()
+        compose.onNodeWithTag(SHORT_RAIL_TAG).assertExists()
+    }
+
     @Test fun topBarShowsWholeOrItsSearchAloneOrNothingAndBackBringsItBack() {
         val vm = recommend()
         assertEquals("the default header has the channel tabs", 1, tabs())
@@ -208,7 +221,7 @@ class PhoneOverlay1032UiTest {
         }
         compose.onNodeWithTag(SHORT_RAIL_TAG).assertDoesNotExist()
         assertEquals(0, tabs())
-        // As MainActivity's back handler sends it.
+        // As AppActivity's back handler sends it.
         compose.runMain {
             vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN))
             vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.UP))

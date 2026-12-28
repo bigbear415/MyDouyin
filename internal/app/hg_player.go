@@ -2109,6 +2109,12 @@ func (a *app) hgSeek(hp *hgPlayer, target time.Duration) {
 	} else {
 		target = max(0, target)
 	}
+	// Back in the episode the series is at, it goes on from there: the further
+	// place the account or a paired device has is from before (#1705).
+	ep, _ := hp.currentEpisode()
+	if last, _ := hgMergedProgress(a.hg, hp.series.ID); ep.Index == last.EpisodeIndex && target < last.Position {
+		_ = a.hg.hist.Rewind(hp.series, ep, target)
+	}
 	hp.jump(target)
 	hp.dm.seek(target)
 	a.hgCheckpoint(true)
@@ -3467,7 +3473,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 	b := iconButton(c.Key("hg-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
 	a.volumeMenu(c, "hg-volume-menu", b, &hp.volumeOpen, a.nudgeVolume, func() {
 		if v, ok := a.volumeControl(c, "hg-volume", "音量大小", a.loudness(), &a.bar().held); ok {
-			a.setVolume(v, false)
+			a.setVolumeManually(v, false)
 		}
 		m := iconButton(c.Key("hg-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
 		if m.Clicked() {
