@@ -947,6 +947,9 @@ func (a *app) pluginStopPlayerFor(p *pluginApp) {
 		p.player = nil
 	}
 	if a.activePlugin() == p {
+		if a.pipOn { // nothing plays for 小窗 meanwhile
+			a.dismissPip()
+		}
 		a.clearDanmakuCanvases()
 		if a.enlarged() {
 			a.setFullScreen(false)
@@ -1617,6 +1620,9 @@ func (a *app) pluginHandoffPlayerToGallery(p *pluginApp, pl *pluginPlayer, detai
 		return false
 	}
 	card := pl.card
+	if a.pipOn && a.activePlugin() == p {
+		a.dismissPip()
+	}
 	pl.releasePlayer()
 	pl.detailGen++
 	pl.dmGen++
@@ -2668,7 +2674,9 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	prefix := "pl-" + p.id
 	winW, winH := a.roomSize(c)
 	if !pl.drawerInit {
-		pl.drawerOpen = pl.drawerFull.start(a.theater, winW >= pluginPlayerDrawerDefaultMinW)
+		// A note's text goes under its video where there is no room beside it
+		// (#1750), so it starts open at any width.
+		pl.drawerOpen = pl.drawerFull.start(a.theater, pluginIsWaterfall(p) || winW >= pluginPlayerDrawerDefaultMinW)
 		pl.drawerInit = true
 	}
 	pl.drawerFull.follow(a.theater, &pl.drawerOpen)
@@ -2704,7 +2712,7 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		if !pl.detailLoading {
 			detail = &pl.detail
 		}
-		a.pluginNoteLayout(c, p, prefix+"-note", pl.card, detail, cm, nil, func() { a.pluginStage(c, p, pl, false) })
+		a.pluginNoteLayout(c, p, prefix+"-note", pl.card, detail, cm, nil, &pl.drawerOpen, func() { a.pluginStage(c, p, pl, false) })
 		return
 	}
 	inset := pluginPageInset(winW)
@@ -2822,7 +2830,7 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 			if showInteract {
 				collected := (pl.detail.Social != nil && pl.detail.Social.Collected) || (pl.card.Social != nil && pl.card.Social.Collected)
 				colLbl := onOff(collected, "已收藏", "收藏")
-				colBtn := ui.ButtonBase(c.Key(prefix+"-head-collect")).Height(24).PaddingX(10).Radius(6).
+				colBtn := ui.ButtonBase(c.Key(prefix + "-head-collect")).Height(24).PaddingX(10).Radius(6).
 					AlignItems(ui.Center).FocusRing(false).Disabled(pl.interactBusy[plugin.InteractCollect]).Label(tl(colLbl))
 				if collected {
 					colBtn.Background(pal.accent.Alpha(0.16)).Border(1, pal.accent.Alpha(0.45))
@@ -2838,7 +2846,7 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 
 				watched := pl.detail.Card.Watched || pl.card.Watched || (pl.detail.Social != nil && pl.detail.Social.Liked)
 				watchLbl := onOff(watched, "已看", "标记已看")
-				watchBtn := ui.ButtonBase(c.Key(prefix+"-head-watched")).Height(24).PaddingX(10).Radius(6).
+				watchBtn := ui.ButtonBase(c.Key(prefix + "-head-watched")).Height(24).PaddingX(10).Radius(6).
 					AlignItems(ui.Center).FocusRing(false).Disabled(pl.interactBusy[plugin.InteractWatched]).Label(tl(watchLbl))
 				if watched {
 					cOk := ui.Hex("#10B981")
@@ -2870,6 +2878,23 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 			}
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if pluginIsVideo(p) {
+				if upName := pluginVideoCardUploader(card); upName != "" {
+					if card.AuthorID != "" {
+						upBtn := ui.ButtonBase(c.Key(prefix + "-head-up")).Row().Gap(6).Height(24).AlignItems(ui.Center).FocusRing(false).Label(rawStr(upName))
+						upBtn.Children(func() {
+							a.pluginAvatar(c, p, card.AvatarURL, upName, 22)
+							rawText(c, upName).FontSize(12).FontWeight(boldWeight(600)).TextColor(onOff(upBtn.Hovered(), pal.accent, pal.muted)).SingleLine()
+						})
+						if upBtn.Clicked() {
+							a.pluginOpenUser(p, plugin.NoteUser{ID: card.AuthorID, Name: upName})
+						}
+					} else {
+						a.pluginAvatar(c, p, card.AvatarURL, upName, 22)
+						rawText(c, upName).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.muted).SingleLine()
+					}
+				}
+			}
 			if s := strings.TrimSpace(card.Score); s != "" && s != "0" && s != "0.0" {
 				rawText(c, "★ "+s).FontSize(12).FontWeight(boldWeight(600)).TextColor(ui.Hex("#ff9f43")).SingleLine()
 			}
@@ -3297,6 +3322,16 @@ func (a *app) pluginRelatedSection(c *ui.Context, p *pluginApp, pl *pluginPlayer
 	a.pluginCardGrid(c, p, "pl-"+p.id+"-related", pl.detail.Related, cols, (drawerW-24-barGutter-pluginPosterGap)/cols)
 }
 
+// pluginPipTitle is what 小窗's bar names pl by: its title, and the episode
+// playing where it has more than one.
+func pluginPipTitle(pl *pluginPlayer) string {
+	title := pluginFirstNonEmpty(pl.detail.Card.Title, pl.card.Title, pl.card.ID)
+	if ep := pl.currentEpisodeTitle(); ep != "" && len(pl.episodes) > 1 {
+		title += " · " + ep
+	}
+	return title
+}
+
 func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachFooter bool) {
 	prefix := "pl-" + p.id
 	radius := float32(8)
@@ -3313,7 +3348,7 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 	} else {
 		box.Radius(radius)
 	}
-	if !isAudioStage && nativeVideoReady(pl.pl.vp) {
+	if !isAudioStage && !a.pipOn && nativeVideoReady(pl.pl.vp) {
 		box.Background(ui.Color{})
 	}
 
@@ -3340,8 +3375,10 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 			}
 			return video(ev)
 		}
-		picture := ui.Box(c.Key(prefix + "-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-			HandleInput(input)
+		picture := ui.Box(c.Key(prefix + "-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if !a.pipOn {
+			picture.HandleInput(input)
+		}
 
 		bounds := box.Bounds()
 		now := c.Now()
@@ -3364,6 +3401,10 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		posterURL := pluginFirstNonEmpty(pl.detail.Card.PosterURL, pl.card.PosterURL)
 		fit := a.pluginVideoFit(p)
 		picture.Children(func() {
+			if a.pipOn { // playing in 小窗 (#1768): a player shows in one place at a time
+				a.inPip(c, pluginStagePosterBitmap(p, pl, posterURL))
+				return
+			}
 			if pl.pl.vp != nil && !isPluginAudioPlayer(pl.pl.vp) {
 				a.mainVideo.video(c, pl.pl.vp, false, ui.Element{}, radius).Fill().Fit(fit)
 			}
@@ -3390,7 +3431,7 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		a.pluginTick(p, pl, at, dur)
 		a.pluginDropSeekPeek(c)
 
-		if pluginHasDanmaku(p, pl) && !a.dmHidden(p.mode()) { // 清屏 leaves danmaku to 弹 (#1438)
+		if !a.pipOn && pluginHasDanmaku(p, pl) && !a.dmHidden(p.mode()) { // 小窗 flies them meanwhile; 清屏 leaves danmaku to 弹 (#1438)
 			a.pluginFeedCommentDanmaku(p, pl, dur)
 			top, height := a.danmakuBand(pl.pl.vp, bounds)
 			if fit == ui.Cover {
@@ -3414,7 +3455,9 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		a.stageIndicator(c)
 		a.drawStageClock(c, a.fullScreen(), alpha)
 		subBottom := onOff(wantControls, float32(78), 28)
-		a.pluginSubtitleOverlay(c, p, pl, at, subBottom, bounds, wantControls)
+		if !a.pipOn {
+			a.pluginSubtitleOverlay(c, p, pl, at, subBottom, bounds, wantControls)
+		}
 		a.syncAndDrawAISubtitle(c, prefix, pl.aiSubSource(), at, pl.paused, false, subBottom, bounds.H)
 
 		if a.theater && !a.fullScreen() {
@@ -3684,7 +3727,7 @@ func (a *app) pluginStageStatusOverlay(c *ui.Context, p *pluginApp, pl *pluginPl
 const (
 	pluginPlayerBarDrawer = iota
 	pluginPlayerBarNav
-	pluginPlayerBarSplit
+	pluginPlayerBarPip // 小窗 (#1768)
 	pluginPlayerBarExt
 	pluginPlayerBarDownload
 	pluginPlayerBarDanmaku
@@ -3693,6 +3736,7 @@ const (
 	pluginPlayerBarSkip
 	pluginPlayerBarSpeed
 	pluginPlayerBarSubtitle
+	pluginPlayerBarSplit // also on a key and in the brand menu
 	pluginPlayerBarDanmakuSet
 	pluginPlayerBarClear
 	pluginPlayerBarRotate
@@ -3712,16 +3756,18 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 	hasLines := len(pl.lines) > 0
 	hasAudio := pl.hasAudioTracks()
 	hasDM := pluginHasDanmaku(p, pl)
+	hasDrawer := a.theater || !pluginIsTimeline(p) // a post's video has no panel beside it
 	winW, _ := a.roomSize(c)
 	fit := a.fitFor(c, pl.pl.vp, w, pluginPlayerBarBase, a.drawerPanel(&pl.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), pluginPlayerBarBase, []float32{
-		pluginPlayerBarDrawer:     onOff(uiEnglish.Load(), float32(112), 61),
+		pluginPlayerBarDrawer:     onOff(hasDrawer, onOff(uiEnglish.Load(), float32(112), 61), 0),
 		pluginPlayerBarSkip:       onOff(canSkip, dramaSkipWidth(), 0),
 		pluginPlayerBarNav:        onOff(hasNav, float32(70), 0),
 		pluginPlayerBarDanmaku:    onOff(hasDM, onOff(uiEnglish.Load(), float32(84), 36), 0),
 		pluginPlayerBarLine:       onOff(hasLines, float32(96), 0),
 		pluginPlayerBarAudio:      onOff(hasAudio, float32(60), 0),
 		pluginPlayerBarSplit:      36,
+		pluginPlayerBarPip:        onOff(pl.isAudioStage(), float32(0), 36),
 		pluginPlayerBarExt:        36,
 		pluginPlayerBarDownload:   onOff(canDownload, float32(36), 0),
 		pluginPlayerBarSpeed:      onOff(isLive, float32(0), 49),
@@ -3821,6 +3867,9 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 			if show[pluginPlayerBarSplit] {
 				a.splitButton(c)
 			}
+			if !pl.isAudioStage() && show[pluginPlayerBarPip] && iconButton(c.Key(prefix+"-pip"), iconPip, 16, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
+				a.setPip(!a.pipOn)
+			}
 			if iconButton(c.Key(prefix+"-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 				a.toggleTheater()
 			}
@@ -3831,7 +3880,7 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 			if iconButton(c.Key(prefix+"-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
 				a.toggleFullScreen()
 			}
-			if show[pluginPlayerBarDrawer] && chip(c.Key(prefix+"-drawer-toggle"), onOff(pl.drawerOpen, "收起栏", "展开栏"), pl.drawerOpen).Label(tl("切换侧栏")).Clicked() {
+			if hasDrawer && show[pluginPlayerBarDrawer] && chip(c.Key(prefix+"-drawer-toggle"), onOff(pl.drawerOpen, "收起栏", "展开栏"), pl.drawerOpen).Label(tl("切换侧栏")).Clicked() {
 				pl.drawerOpen = !pl.drawerOpen
 			}
 		})

@@ -231,6 +231,7 @@ func (a *app) browserCaptureCurrentIntoTab(t *browserTab) {
 			picks:       a.picks,
 			feed:        a.feed,
 			appFeed:     a.appFeed,
+			nearby:      a.nearby,
 			home:        a.home,
 			orbitPicks:  a.orbitPicks,
 			follow:      a.follow,
@@ -670,12 +671,7 @@ func (a *app) browserNewLiveInstance() *liveApp {
 		_ = l.overseasProxy.Set(a.proxyURL)
 		l.overseasClient = shared.overseasClient
 		l.overseasMedia = shared.overseasMedia
-		shared.cookieMu.RLock()
-		l.huyaCookieStr = shared.huyaCookieStr
-		l.douyuCookieStr = shared.douyuCookieStr
-		l.huyaLoggedIn = shared.huyaLoggedIn
-		l.douyuLoggedIn = shared.douyuLoggedIn
-		shared.cookieMu.RUnlock()
+		l.liveCookies = shared.liveCookies
 	}
 	return l
 }
@@ -734,10 +730,11 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		}
 	}
 
-	var feed, appFeed, picks, home, orbitPicks, follow, friends, live, drama *page
+	var feed, appFeed, nearby, picks, home, orbitPicks, follow, friends, live, drama *page
 	if a.c != nil {
 		feed = &page{title: "推荐", next: a.c.Feed}
 		appFeed = appFeedPage(a.c)
+		nearby = a.nearbyPage(a.c)
 		picks = picksPage(a.c, "精选", 0)
 		home = &page{title: "引力场", grid: true}
 		orbitPicks = a.orbitPicksPage(a.c)
@@ -748,6 +745,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 	} else {
 		feed = &page{title: "推荐"}
 		appFeed = &page{title: "App 推荐"}
+		nearby = &page{title: "同城"}
 		picks = &page{title: "精选", grid: true}
 		home = &page{title: "引力场", grid: true}
 		orbitPicks = &page{title: "精选", grid: true}
@@ -758,6 +756,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 	}
 	a.applyFeedGridPref(feed)
 	a.applyFeedGridPref(appFeed)
+	a.applyFeedGridPref(nearby)
 	root := home
 	switch a.launchPage {
 	case "picks":
@@ -772,6 +771,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		picks:      picks,
 		feed:       feed,
 		appFeed:    appFeed,
+		nearby:     nearby,
 		home:       home,
 		orbitPicks: orbitPicks,
 		follow:     follow,
@@ -1134,6 +1134,7 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 				yp.resume = yp.at()
 			}
 			yp.releasePlayer()
+			yp.chat.stopDanmaku()
 		}
 		if !a.browserOtherTabSharesImg(t.id, y.img) {
 			y.img.clear()
@@ -1245,6 +1246,9 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 			a.liveClosePip()
 		}
 		l.modeSuspended = true
+		if l.dyChat != nil && !l.dyChat.sending() {
+			a.setMyLiveDouyinPage(l, "") // the account leaves the room with the viewer
+		}
 		l.dmSettingsOpen = false
 		for _, cell := range l.cells {
 			if cell == nil {
@@ -1469,6 +1473,7 @@ func (a *app) browserInstallTabPointers(t *browserTab) {
 			a.picks = s.picks
 			a.feed = s.feed
 			a.appFeed = s.appFeed
+			a.nearby = s.nearby
 			a.home = s.home
 			a.orbitPicks = s.orbitPicks
 			a.follow = s.follow
@@ -2290,7 +2295,7 @@ func (a *app) browserTabPlaying(t *browserTab) bool {
 			return false
 		}
 		s := p.list[p.idx]
-		return s != nil && (s.vp != nil || s.live != nil || s.ap != nil || s.music != nil)
+		return s != nil && (s.opened() || s.live != nil || s.ap != nil || s.music != nil)
 	case modeBili:
 		b := t.bili
 		if active && a.bili != nil {
@@ -2701,6 +2706,8 @@ func (a *app) browserMatchShortRoot(src, dst *shortTabSession, r *page) *page {
 		return dst.feed
 	case src.appFeed:
 		return dst.appFeed
+	case src.nearby:
+		return dst.nearby
 	case src.home:
 		return dst.home
 	case src.follow:
@@ -2808,9 +2815,9 @@ func (a *app) moveBrowserTab(fromIdx, toIdx int) {
 // --- Non-Disruptive Background Execution ---
 
 // postTab posts fn, a player's callback, with its session s (a *ytApp or
-// another mode's) in place though another tab of the mode shows by then: a
-// video still loading as its tab goes to the background plays there (#1572).
-// Of a tab closed or asleep, the callback finds its session gone.
+// another mode's; a short video's *slot or its *page) in place though another
+// tab of the mode shows by then: a video still loading as its tab goes to the
+// background plays there (#1572). Of a tab closed or asleep, the callback finds its session gone.
 func (a *app) postTab(s any, fn func()) {
 	a.post(func() {
 		t := a.browserBackgroundTabOf(s)
@@ -2818,9 +2825,8 @@ func (a *app) postTab(s any, fn func()) {
 			fn()
 			return
 		}
-		played := a.browserTabPlaying(t)
 		a.browserWithTab(t, fn)
-		if !played && a.browserTabPlaying(t) {
+		if a.browserTabPlaying(t) {
 			a.browserApplyTabVolume(t) // silent while in the tray (trayHushed)
 			a.browserFollowBackground()
 		}
@@ -2839,8 +2845,24 @@ func (a *app) browserBackgroundTabOf(s any) *browserTab {
 		case t.bili, t.yt, t.hg, t.fq, t.rr, t.tv, t.xm, t.plugin:
 			return t
 		}
+		if t.short.plays(s) {
+			return t
+		}
 	}
 	return nil
+}
+
+// plays reports whether v is the *slot s plays or loads, or the *page it is of.
+func (s *shortTabSession) plays(v any) bool {
+	if s == nil || len(s.pages) == 0 {
+		return false
+	}
+	p := s.pages[len(s.pages)-1]
+	if !p.plays() || p.idx >= len(p.list) {
+		return false
+	}
+	sl := p.list[p.idx]
+	return (sl.loading || sl.opened()) && (v == any(sl) || v == any(p) || v == any(p.from))
 }
 
 // browserWithTab runs fn, which moves background tab t's video on, with t's
@@ -2854,6 +2876,15 @@ func (a *app) browserWithTab(t *browserTab, fn func()) {
 		defer swapIn(&a.muted, t.muted)()
 	}
 	switch t.mode {
+	case modeDouyin, modeTikTok:
+		defer swapIn(&a.barMoreOpen, false)()
+		defer swapIn(&a.chaptersOpen, false)()
+		defer swapIn(&a.scaleOpen, false)()
+		defer swapIn(&a.stageHUD, a.stageHUD)()
+		defer swapIn(&a.clip, nil)()
+		defer a.closeClip()
+		a.browserSwapTab(t, fn, func() {})
+		return
 	case modeBili:
 		defer swapIn(&a.bili, t.bili)()
 	case modeYouTube:
@@ -2913,7 +2944,13 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	}
 
 	a.browserEnsureTabSession(t)
+	defer a.redraw()
+	a.browserSwapTab(t, fn, func() { a.browserSuspendTabMedia(t, true) })
+}
 
+// browserSwapTab runs fn with background tab t's whole session in place of
+// the shown one's, then after once t holds what fn left.
+func (a *app) browserSwapTab(t *browserTab, fn, after func()) {
 	// Shallow snapshot of foreground pointers without suspending foreground playback.
 	savedMode := a.mode
 	savedPluginID := a.activePluginID
@@ -2954,6 +2991,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	savedPicks := a.picks
 	savedFeed := a.feed
 	savedAppFeed := a.appFeed
+	savedNearby := a.nearby
 	savedHome := a.home
 	savedOrbitPicks := a.orbitPicks
 	savedFollow := a.follow
@@ -3055,6 +3093,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 				a.picks = s.picks
 				a.feed = s.feed
 				a.appFeed = s.appFeed
+				a.nearby = s.nearby
 				a.home = s.home
 				a.orbitPicks = s.orbitPicks
 				a.follow = s.follow
@@ -3076,7 +3115,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.preload.close()
 			a.clipPreload.close()
 		}
-		a.browserSuspendTabMedia(t, true)
+		after()
 
 		a.mode = savedMode
 		a.activePluginID = savedPluginID
@@ -3110,6 +3149,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.picks = savedPicks
 			a.feed = savedFeed
 			a.appFeed = savedAppFeed
+			a.nearby = savedNearby
 			a.home = savedHome
 			a.orbitPicks = savedOrbitPicks
 			a.follow = savedFollow
@@ -3144,7 +3184,6 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.fetchLiveRoom = savedFetchLive
 			a.sendDanmaku = savedSendDanmaku
 		}
-		a.redraw()
 	}()
 
 	fn()

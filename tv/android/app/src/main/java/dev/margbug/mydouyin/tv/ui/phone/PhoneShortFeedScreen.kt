@@ -107,7 +107,9 @@ import dev.margbug.mydouyin.tv.core.turnsForOneVideo
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.core.isUserCard
 import dev.margbug.mydouyin.tv.core.photoCount
+import dev.margbug.mydouyin.tv.image.canSavePost
 import dev.margbug.mydouyin.tv.image.downloadCover
+import dev.margbug.mydouyin.tv.image.savePost
 import dev.margbug.mydouyin.tv.player.AudioLaneKind
 import dev.margbug.mydouyin.tv.player.DanmakuLayer
 import dev.margbug.mydouyin.tv.player.FeedPoolEntry
@@ -121,6 +123,8 @@ import dev.margbug.mydouyin.tv.player.TouchLock
 import dev.margbug.mydouyin.tv.player.TouchPlayerHeader
 import dev.margbug.mydouyin.tv.player.TouchPlayerOrientation
 import dev.margbug.mydouyin.tv.player.TouchPlayerSurface
+import dev.margbug.mydouyin.tv.player.VideoOrientationStore
+import dev.margbug.mydouyin.tv.player.stepsFeed
 import dev.margbug.mydouyin.tv.player.touchDanmakuArea
 import dev.margbug.mydouyin.tv.player.StageTap
 import dev.margbug.mydouyin.tv.player.TouchStageGestures
@@ -162,6 +166,7 @@ import dev.margbug.mydouyin.tv.ui.previousEpisodeInfo
 import dev.margbug.mydouyin.tv.ui.reservationOnly
 import dev.margbug.mydouyin.tv.ui.sleepTimerButtonLabel
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
+import dev.margbug.mydouyin.tv.ui.theme.TvIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -255,7 +260,7 @@ internal fun EmbeddedPhoneShortFeed(vm: AppViewModel, mode: Mode, cards: List<Me
         val auto = vm.feedAutoLandscape && playing && vm.playback.session?.let { it.isDouyinShortVideo && it.photos.isEmpty() } == true
         TouchPlayerOrientation(vm.playback, autoLandscape = auto, orientationPref = vm.touchOrientation)
     }
-    val refreshing = vm.feeds[feedKey]?.load is Load.Loading
+    val refreshing = vm.browseListRefreshing()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (!playing) {
             vm.embeddedCard(feedKey, cards)?.let { LeftVideoCover(vm, it) }
@@ -405,6 +410,10 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
     fun toggleControls() {
         if (clean) setClean(false) else hidden = !hidden
     }
+    fun lockScreen() {
+        lock = TouchLock.OPEN.iconTapped()
+        vm.showToast("已锁定屏幕")
+    }
 
     val pool = rememberWarmPool(vm, queue?.cards, queue?.index, stepsEpisodes = vm.swipeStepsEpisodes)
     val haptics = LocalHapticFeedback.current
@@ -483,7 +492,8 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
         // The embedded feed sits under the shell's floating header.
         val topChrome = topSafeInset + if (host.embedded) EmbeddedHeaderHeight else 52.dp
         val stageHeight = maxHeight
-        val layout = resolveTouchStageLayout(vm.playingVideoScale.forVideo(pb.isLandscapeVideo), maxWidth, maxHeight, pb.videoAspect, topSafeInset)
+        val orientation by VideoOrientationStore.remember()
+        val layout = resolveTouchStageLayout(vm.playingVideoScale.forVideo(pb.isLandscapeVideo), maxWidth, maxHeight, orientation.shownAspect(pb.videoAspect), topSafeInset)
         if (!portrait && !layout.fillsParent && !vm.settings.oledPureBlack && coverUrl.isNotEmpty()) {
             Cover(coverUrl, Modifier.matchParentSize().blur(48.dp), alpha = 0.32f)
             Box(Modifier.matchParentSize().background(Color(0x66000000)))
@@ -526,7 +536,7 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
         slots.stage(coverUrl, stageOffset, !clean, layout)
         WarmFrame(pool, vm, stageOffset)
         EpisodeLoadingCover(vm, coverUrl, slid = page?.key != null && page.key == slide.slidIn, stageOffset)
-        if (slides != null && !pb.switching) PhotoStage(session!!.photos, slides, stageOffset)
+        if (slides != null && !pb.switching) PhotoStage(session!!.photos, slides, vm.client, pb.isPlaying, stageOffset)
 
         // Landscape playback hides the status bar, so pulling the shade down from the top edge reaches the
         // stage; a swipe that starts in the top bar band never steps the feed (#882).
@@ -731,6 +741,8 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
                 onSeek = ::seekTo,
                 slides = slides,
                 look = look,
+                // In landscape the sides of the picture set brightness and volume.
+                swipes = if (portrait) Modifier.stepsFeed(slide, host.step) else Modifier,
                 onRailHold = ::railHold,
                 onRailRelease = {
                     holdingBoost = false
@@ -738,6 +750,7 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
                 },
                 paused = userPaused || !pb.isPlaying && pb.player?.playWhenReady == false,
                 onPlayPause = ::playPause,
+                onLock = ::lockScreen,
                 modifier = Modifier.align(Alignment.BottomCenter),
                 dockRoom = if (host.embedded && vm.dockOverFeed() && !fullScreenButton) Modifier.aboveDock() else Modifier,
             )
@@ -770,6 +783,7 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
                 // 抖音 has its own 锁定横屏 (#1021), and 红果 turns for each drama's own shape.
                 staysLandscape = session != null && !session.turnsForOneVideo && session.source != Mode.DOUYIN && session.source != Mode.HONGGUO,
                 onFullScreen = { setClean(true) },
+                turnsPicture = !listening && session?.photos.isNullOrEmpty(),
                 onPip = if (pip?.supported == true && session != null && !listening) ({ if (!pip.enter()) vm.showToast("当前设备暂不支持画中画") }) else null,
             ) { host.back?.invoke() }
         }
@@ -802,11 +816,9 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
                         card = card,
                         context = context,
                         toggleClean = { setClean(!clean) },
+                        underTabs = host.embedded && LocalTouchLayout.current == TouchLayout.Phone,
                         onDouyinShare = { douyinShareOpen = true },
-                        onLock = {
-                            lock = TouchLock.OPEN.iconTapped()
-                            vm.showToast("已锁定屏幕")
-                        },
+                        onLock = ::lockScreen,
                     ),
                     onDismiss = host.closeSheet,
                 )
@@ -1027,11 +1039,15 @@ private fun ShortBottomChrome(
     slides: PhotoSlides?,
     /** 界面显隐与防烧屏: whether and how strongly the rail, the caption, the pills and the progress show (#1032, #1120). */
     look: OverlayAppearance,
+    /** What a swipe that starts on the pills or the rail does (#1783). */
+    swipes: Modifier,
     /** A hold on the rail, with where it is in the window. */
     onRailHold: (Offset) -> Unit,
     onRailRelease: () -> Unit,
     paused: Boolean,
     onPlayPause: () -> Unit,
+    /** 锁屏, over the picture again rather than in the sheet alone (#1736). */
+    onLock: () -> Unit,
     modifier: Modifier,
     /** Lifts the controls over the shell's dock; the shade behind them still runs to the bottom of the screen. */
     dockRoom: Modifier,
@@ -1075,13 +1091,15 @@ private fun ShortBottomChrome(
                 // A drama's 弹 is in its control bar below.
                 if (!drama) {
                     Row(
-                        Modifier.testTag(SHORT_PILLS_TAG).alpha(controlsOpacity),
+                        swipes.testTag(SHORT_PILLS_TAG).alpha(controlsOpacity),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (session.danmaku.supported && mode != ShortCellMode.LIVE) {
                             DanmakuToggle(vm.settings.danmakuEnabled) { vm.updateSettings { it.copy(danmakuEnabled = !it.danmakuEnabled) } }
                         }
+                        if (slides != null && session.photos.getOrNull(slides.pager.currentPage)?.isLive == true) LivePhotoBadge()
+                        LockKey(onLock)
                         if (turn != null) TurnPills(turn, vm.playback)
                     }
                 }
@@ -1141,7 +1159,7 @@ private fun ShortBottomChrome(
                 onShare = host.openOptions,
                 onListen = if (slides == null && card != null && card.photoCount == 0 && listenTitleFor(card) != null) vm::startFeedListening else null,
                 // The rail is the side of the picture: a hold on it, on a button or between them, is 2× too (#1070).
-                modifier = Modifier.padding(bottom = 8.dp).testTag(SHORT_RAIL_TAG).alpha(look.railAlpha).holdOverButtons(
+                modifier = swipes.padding(bottom = 8.dp).testTag(SHORT_RAIL_TAG).alpha(look.railAlpha).holdOverButtons(
                     enabled = !session.isLive,
                     onHold = { window ->
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1159,6 +1177,7 @@ private fun ShortBottomChrome(
                 speed = vm.playback.speed,
                 danmakuOn = vm.settings.danmakuEnabled,
                 onPlayPause = onPlayPause,
+                onLock = onLock,
                 onDanmaku = { vm.updateSettings { it.copy(danmakuEnabled = !it.danmakuEnabled) } },
                 onOptions = host.openOptions,
                 onQuality = { vm.switchQuality(it) },
@@ -1352,6 +1371,19 @@ private fun DanmakuToggle(on: Boolean, onToggle: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         PhoneText("弹", style = PhoneTypography.label.copy(fontSize = 13.5.sp), color = if (on) Color.White else Color(0x73FFFFFF), maxLines = 1)
+    }
+}
+
+/** 锁屏 (#1119) as the key it unlocks with, without a word: the pills stay one short line (#1736). */
+@Composable
+private fun LockKey(onLock: () -> Unit) {
+    Box(
+        Modifier.size(32.dp).clip(CircleShape).background(Color(0x5C000000)).border(1.dp, Color(0x52FFFFFF), CircleShape)
+            .semantics { contentDescription = "锁定屏幕" }
+            .clickable(role = Role.Button, onClick = onLock),
+        contentAlignment = Alignment.Center,
+    ) {
+        PhoneIcon(TvIcons.LockOpen, null, Modifier.size(16.dp), tint = Color.White)
     }
 }
 
@@ -1579,6 +1611,8 @@ private fun moreActions(
     card: MediaCard?,
     context: Context,
     toggleClean: () -> Unit,
+    /** The feed has the tabs over it, which 弹幕位置 is about (#1744). */
+    underTabs: Boolean,
     onDouyinShare: () -> Unit = {},
     onLock: () -> Unit,
 ) = ShortMoreActions(
@@ -1597,6 +1631,7 @@ private fun moreActions(
     captionHidden = !vm.phoneOverlay.appearance.captionShown,
     onCaptionHidden = { hidden -> vm.phoneOverlay.updateAppearance { it.copy(captionShown = !hidden) } },
     onDownload = if (session.isLive || session.photos.isNotEmpty()) null else ({ enqueueDownload(vm, session, card) }),
+    onSave = if (canSavePost(session, vm.modeInfo(session.source))) ({ vm.savePost(session) }) else null,
     onDownloadCover = vm.sessionCoverUrl(session).takeIf { it.isNotBlank() }?.let { url -> { vm.downloadCover(url) } },
     onShare = if (session.source == Mode.DOUYIN) onDouyinShare else ({ share(context, session, card) }),
     onRefresh = if (canDislike(session)) ({ vm.refreshDouyinRecommend() }) else null,
@@ -1607,7 +1642,7 @@ private fun moreActions(
     onCast = vm::openCastModal,
     onSleepTimer = vm::openSleepTimerModal,
     sleepLabel = sleepTimerButtonLabel(vm.sleepTimer.state),
-    danmaku = if (session.danmaku.supported) ({ DanmakuSection(vm) }) else null,
+    danmaku = if (session.danmaku.supported) ({ DanmakuSection(vm, underTabs) }) else null,
 )
 
 /** 下载当前集 goes through the same queue as 多选 (#1068). */

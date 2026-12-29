@@ -119,6 +119,7 @@ import dev.margbug.mydouyin.tv.player.SponsorCategory
 import dev.margbug.mydouyin.tv.player.SponsorPolicy
 import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
 import dev.margbug.mydouyin.tv.player.sponsorPolicy
+import dev.margbug.mydouyin.tv.remote.RemoteMachine
 import dev.margbug.mydouyin.tv.ui.phone.PhoneCompanionScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneLibraryScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSearchScreen
@@ -645,6 +646,8 @@ private fun LazyListScope.searchResultItems(
                             PillButton("去抖音验证", { vm.startLogin(Mode.DOUYIN, preferWeb = true, searchQuery = submission.query) })
                         } else if (verify) {
                             PillButton("连接桌面伴侣", { vm.showPage(Page.COMPANION) })
+                        } else if (section.verify != null) {
+                            PillButton(section.verify.actionLabel, { vm.startVerification(section.source, section.verify) { vm.retrySearch(section) } })
                         } else if (section.errorCode == "need_login") {
                             PillButton("登录", { vm.startLogin(section.source, preferWeb = !isTv) })
                         } else if (section.errorCode == NEED_LOCAL_T3) {
@@ -653,10 +656,7 @@ private fun LazyListScope.searchResultItems(
                         if (loadingMore) {
                             Text("正在加载更多…", color = TvColors.textDim)
                         } else {
-                            PillButton("重试加载", {
-                                if (section.nextCursor.isEmpty() || section.errorCode == "cursor_expired") vm.retrySearch()
-                                else vm.loadMoreSearch(section, retry = true)
-                            })
+                            PillButton("重试加载", { vm.retrySearch(section) })
                         }
                     }
                 }
@@ -1293,6 +1293,7 @@ private fun LazyListScope.generalSettingsItems(
                 set { it.copy(defaultMode = nextDefaultMode(it.defaultMode, hidden, vm.modes)) }
             }
             SettingRow("自动连播下一集", onOff(s.autoplayNext)) { set { it.copy(autoplayNext = !it.autoplayNext) } }
+            SettingRow("B 站和 YouTube 连播顺序", if (s.autoNextShuffle) "随机" else "按列表顺序") { set { it.copy(autoNextShuffle = !it.autoNextShuffle) } }
             SettingRow("跳过片头片尾", onOff(s.skipIntroOutro)) { set { it.copy(skipIntroOutro = !it.skipIntroOutro) } }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 androidx.compose.foundation.layout.FlowRow(
@@ -1325,6 +1326,11 @@ private fun LazyListScope.generalSettingsItems(
     if (isTv) item {
         SettingRow("遥控器上下键行为", vm.tvUpDownKeyBehavior.label) {
             vm.cycleTvUpDownKeyBehavior()
+        }
+    }
+    if (isTv) item {
+        SettingRow("遥控器左右键快进 / 快退", "${vm.tvSeekStepSec} 秒") {
+            vm.chooseTvSeekStep(cycle(RemoteMachine.SEEK_STEPS_SEC, vm.tvSeekStepSec))
         }
     }
     item { SettingsHeader("外观") }

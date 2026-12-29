@@ -53,6 +53,9 @@ const (
 	// (readChapter/saveChapterProgress hooks) surfaced through the mode's
 	// chapter endpoints.
 	CapReader = "reader"
+	// CapChapterNotes declares the plugin keeps the account's highlights and
+	// thoughts on a chapter's paragraphs (ChapterNoter).
+	CapChapterNotes = "chapter_notes"
 	// CapAudio declares the plugin's works are listened to (radio, podcasts,
 	// music): the desktop shows its library and history as audio.
 	CapAudio = "audio"
@@ -158,7 +161,9 @@ type Manifest struct {
 	// Layout "waterfall" (LayoutWaterfall): the desktop shows the plugin's
 	// channels in its sidebar and their notes as a masonry of covers, as
 	// xiaohongshu.com does. Layout "timeline" (LayoutTimeline): 3-column
-	// microblog stream, as x.com does.
+	// microblog stream, as x.com does. Layout "video" (LayoutVideo): a
+	// horizontal video community grid with channel pills and channels in
+	// the sidebar, as bilibili.com does.
 	Layout           string         `json:"layout,omitempty"`
 	Player           PlayerSpec     `json:"player,omitzero"`
 	CardAspect       string         `json:"cardAspect,omitempty"`
@@ -384,6 +389,9 @@ const LayoutFeed = "feed"
 
 // LayoutTimeline is Manifest.Layout for a microblog timeline site (MyTwitter).
 const LayoutTimeline = "timeline"
+
+// LayoutVideo is Manifest.Layout for a horizontal video community (MyAcFun).
+const LayoutVideo = "video"
 
 // ContentKindGallery opens a photo post through detail, without episode or stream requests.
 const ContentKindGallery = "gallery"
@@ -1153,6 +1161,10 @@ type ChapterContent struct {
 	// Images are the chapter's pictures, each standing in an empty paragraph
 	// or, Inline, at a U+FFFC in a paragraph's text.
 	Images []ChapterImage `json:"images,omitempty"`
+	// Format "markdown" has the desktop's feed pane show Markdown in place of
+	// Paragraphs, which every other reader still shows: fill in both.
+	Format   string `json:"format,omitempty"`
+	Markdown string `json:"markdown,omitempty"`
 }
 
 // ChapterImage is a picture in a chapter: Paragraphs[Index] is the empty
@@ -1180,6 +1192,25 @@ type ChapterProgress struct {
 type ChapterReader interface {
 	ReadChapter(ctx context.Context, bookID, itemID string) (ChapterContent, error)
 	SaveChapterProgress(ctx context.Context, p ChapterProgress) error
+}
+
+// ChapterNote is a highlight the account made in a chapter or, Thought, what
+// it wrote on one: Text is the passage, Note the thought.
+type ChapterNote struct {
+	ID        string `json:"id"`
+	Thought   bool   `json:"thought,omitempty"`
+	Paragraph int    `json:"paragraph"`
+	Text      string `json:"text"`
+	Note      string `json:"note,omitempty"`
+	CreatedAt int64  `json:"created_at,omitempty"` // Unix seconds
+}
+
+// ChapterNoter is implemented by reader plugins that declare CapChapterNotes.
+// AddChapterNote highlights a whole paragraph or, with a note, writes it there.
+type ChapterNoter interface {
+	ChapterNotes(ctx context.Context, bookID, itemID string) ([]ChapterNote, error)
+	AddChapterNote(ctx context.Context, bookID, itemID string, paragraph int, note string) error
+	RemoveChapterNote(ctx context.Context, n ChapterNote) error
 }
 
 // ComicPage is one image page in a comic chapter (manifest capability "comic").

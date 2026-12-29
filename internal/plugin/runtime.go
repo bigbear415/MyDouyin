@@ -1584,6 +1584,27 @@ func (s *scriptInstance) SaveChapterProgress(ctx context.Context, p ChapterProgr
 	}, nil)
 }
 
+// ChapterNotes, AddChapterNote and RemoveChapterNote implement ChapterNoter.
+func (s *scriptInstance) ChapterNotes(ctx context.Context, bookID, itemID string) ([]ChapterNote, error) {
+	var out []ChapterNote
+	err := s.callHook(ctx, s.compiled.hooks.chapterNotes, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(bookID), moejs.String(itemID)}, nil
+	}, &out)
+	return out, err
+}
+
+func (s *scriptInstance) AddChapterNote(ctx context.Context, bookID, itemID string, paragraph int, note string) error {
+	return s.callHook(ctx, s.compiled.hooks.addChapterNote, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(bookID), moejs.String(itemID), moejs.Number(float64(paragraph)), moejs.String(note)}, nil
+	}, nil)
+}
+
+func (s *scriptInstance) RemoveChapterNote(ctx context.Context, n ChapterNote) error {
+	return s.callHook(ctx, s.compiled.hooks.removeChapterNote, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(n.ID), moejs.Bool(n.Thought)}, nil
+	}, nil)
+}
+
 // ComicChapter implements ComicReader when the plugin exports comicChapter.
 func (s *scriptInstance) ComicChapter(ctx context.Context, bookID, chapterID string) (ComicChapter, error) {
 	if !s.compiled.hooks.comicChapter.ok {

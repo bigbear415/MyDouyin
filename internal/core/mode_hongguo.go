@@ -58,6 +58,12 @@ type hgPendingProgress struct {
 	urgent   bool
 }
 
+// hgCloudSync is one read of the account's history; err is set before done closes.
+type hgCloudSync struct {
+	done chan struct{}
+	err  error
+}
+
 // hongguoMode is MyHongguo: 红果短剧 through internal/hg, with the desktop's
 // local watch history (hongguo-history.json) and the official QR account.
 type hongguoMode struct {
@@ -79,7 +85,7 @@ type hongguoMode struct {
 	uploadRetries int
 	closed        bool
 	cloudSyncedAt time.Time
-	cloudSyncDone chan struct{}
+	cloudSync     *hgCloudSync // the history read under way, nil when none is
 	cloudFavs     map[string]hg.Series
 	updates       map[string]hgUpdate // by series, for those followed (#1578)
 
@@ -147,7 +153,9 @@ func (h *hongguoMode) cachedSeasons(id string) []hg.Season {
 
 // syncCloudHistory pulls the signed-in account's watch history at most once
 // per hgCloudSyncTTL (unless force is true), coalesces concurrent callers, and
-// merges newer/further-ahead cloud records into h.hist on disk (#505).
+// merges newer/further-ahead cloud records into h.hist on disk (#505). ctx
+// bounds only the wait: a long history is read on to its end behind a caller
+// that gave up, not begun again by the next one (#1790).
 func (h *hongguoMode) syncCloudHistory(ctx context.Context, force bool) error {
 	if !h.signedIn() {
 		return nil
@@ -157,37 +165,35 @@ func (h *hongguoMode) syncCloudHistory(ctx context.Context, force bool) error {
 		h.mu.Unlock()
 		return nil
 	}
-	if done := h.cloudSyncDone; done != nil {
-		h.mu.Unlock()
-		select {
-		case <-done:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	s := h.cloudSync
+	if s == nil {
+		s = &hgCloudSync{done: make(chan struct{})}
+		h.cloudSync = s
+		go h.readCloudHistory(s)
 	}
-	done := make(chan struct{})
-	h.cloudSyncDone = done
 	h.mu.Unlock()
-
-	defer func() {
-		h.mu.Lock()
-		h.cloudSyncDone = nil
-		h.mu.Unlock()
-		close(done)
-	}()
-
-	cloud, err := hg.ReadCloudHistory(ctx, h.acct)
-	if err != nil {
-		return err
+	select {
+	case <-s.done:
+		return s.err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	if h.hist.MergeCloudHistory(cloud) > 0 {
+}
+
+func (h *hongguoMode) readCloudHistory(s *hgCloudSync) {
+	ctx, cancel := context.WithTimeout(context.Background(), hgCloudSyncTimeout)
+	defer cancel()
+	cloud, err := hg.ReadCloudHistory(ctx, h.acct)
+	if err == nil && h.hist.MergeCloudHistory(cloud) > 0 {
 		_ = h.hist.Flush()
 	}
 	h.mu.Lock()
-	h.cloudSyncedAt = time.Now()
+	if err == nil {
+		h.cloudSyncedAt = time.Now()
+	}
+	h.cloudSync, s.err = nil, err
 	h.mu.Unlock()
-	return nil
+	close(s.done)
 }
 
 func (h *hongguoMode) syncCloudFavorites(ctx context.Context) error {
@@ -621,6 +627,13 @@ func (h *hongguoMode) trackFavorites(ctx context.Context, signedIn bool, sourceF
 
 func (h *hongguoMode) trackFavoritesWithFold(ctx context.Context, signedIn bool, sourceFilter string, foldSeasons bool) ([]MediaCard, []FilterGroup, error) {
 	local := h.hist.Favorites()
+	var fqFavs []fq.CloudVideoFavorite
+	var fanqie sync.WaitGroup
+	fanqie.Go(func() {
+		fctx, cancel := context.WithTimeout(ctx, hgCloudHydrateBudget)
+		defer cancel()
+		fqFavs = h.loadFanqieVideoFavorites(fctx)
+	})
 	records := make(map[string]hgMergedFav, len(local))
 	for i, e := range local {
 		records[e.SeriesID] = hgMergedFav{entry: e, inHG: true, shelfIndex: i}
@@ -663,7 +676,9 @@ func (h *hongguoMode) trackFavoritesWithFold(ctx context.Context, signedIn bool,
 	// Keep existing shelf progress for standalone favorites. Use the latest
 	// account history to find watched seasons beyond the shelf.
 	if signedIn && len(records) > 0 {
-		_ = h.syncCloudHistory(ctx, false)
+		hctx, cancel := context.WithTimeout(ctx, hgCloudHydrateBudget)
+		_ = h.syncCloudHistory(hctx, false)
+		cancel()
 	}
 	favorites := make([]hg.WatchEntry, 0, len(records))
 	for _, rec := range records {
@@ -685,7 +700,7 @@ func (h *hongguoMode) trackFavoritesWithFold(ctx context.Context, signedIn bool,
 		resumes[latest.SeriesID] = rec
 	}
 	maps.Copy(records, resumes)
-	fqFavs := h.loadFanqieVideoFavorites(ctx)
+	fanqie.Wait()
 	if cloudErr != nil && len(local) == 0 && len(fqFavs) == 0 {
 		return nil, nil, cloudErr
 	}
@@ -843,7 +858,12 @@ func (h *hongguoMode) trackRecent(ctx context.Context, signedIn bool, foldSeason
 	}
 	var cloudErr error
 	if signedIn {
-		cloudErr = h.syncCloudHistory(ctx, true)
+		hctx, cancel := ctx, func() {}
+		if len(h.hist.Recent()) > 0 {
+			hctx, cancel = context.WithTimeout(ctx, hgCloudHydrateBudget)
+		}
+		cloudErr = h.syncCloudHistory(hctx, true)
+		cancel()
 	}
 	local := h.hist.Recent()
 	if cloudErr != nil && len(local) == 0 {
@@ -1999,6 +2019,7 @@ var (
 	hgUploadEvery        = 15 * time.Second
 	hgUploadRetryDelay   = 15 * time.Second
 	hgCloudSyncTTL       = 45 * time.Second
+	hgCloudSyncTimeout   = time.Minute
 	hgCloudHydrateBudget = 3 * time.Second
 )
 

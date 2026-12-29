@@ -40,6 +40,9 @@ type pluginHooks struct {
 	qrStart            resolvedHook
 	qrPoll             resolvedHook
 	readChapter        resolvedHook
+	chapterNotes       resolvedHook
+	addChapterNote     resolvedHook
+	removeChapterNote  resolvedHook
 	saveProgress       resolvedHook
 	comicChapter       resolvedHook
 	saveComicProgress  resolvedHook
@@ -138,6 +141,9 @@ func resolveAllHooks(mod *moejs.Module) pluginHooks {
 		qrPoll:             resolveOneHook(mod, "qrPoll"),
 		readChapter:        resolveOneHook(mod, "readChapter"),
 		saveProgress:       resolveOneHook(mod, "saveChapterProgress"),
+		chapterNotes:       resolveOneHook(mod, "chapterNotes"),
+		addChapterNote:     resolveOneHook(mod, "addChapterNote"),
+		removeChapterNote:  resolveOneHook(mod, "removeChapterNote"),
 		comicChapter:       resolveOneHook(mod, "comicChapter"),
 		saveComicProgress:  resolveOneHook(mod, "saveComicProgress"),
 		comments:           resolveOneHook(mod, "comments"),

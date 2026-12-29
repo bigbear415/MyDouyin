@@ -70,6 +70,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -119,8 +120,6 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import dev.margbug.mydouyin.tv.LocalPipController
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.DanmakuItem
@@ -132,7 +131,9 @@ import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.SeekPreview
 import dev.margbug.mydouyin.tv.core.SkipSegment
 import dev.margbug.mydouyin.tv.core.TapToPause
+import dev.margbug.mydouyin.tv.image.canSavePost
 import dev.margbug.mydouyin.tv.image.downloadCover
+import dev.margbug.mydouyin.tv.image.savePost
 import dev.margbug.mydouyin.tv.player.DanmakuLayer
 import dev.margbug.mydouyin.tv.player.LiveGridMode
 import dev.margbug.mydouyin.tv.player.LiveTile
@@ -145,6 +146,10 @@ import dev.margbug.mydouyin.tv.player.SubtitleLayer
 import dev.margbug.mydouyin.tv.player.TouchLock
 import dev.margbug.mydouyin.tv.player.TouchPlayerOrientation
 import dev.margbug.mydouyin.tv.player.TouchPlayerSurface
+import dev.margbug.mydouyin.tv.player.VideoOrientationChoices
+import dev.margbug.mydouyin.tv.player.VideoOrientationStore
+import dev.margbug.mydouyin.tv.player.touchPlayerView
+import dev.margbug.mydouyin.tv.player.videoOrientation
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
 import dev.margbug.mydouyin.tv.player.drawChapterMarks
 import dev.margbug.mydouyin.tv.player.longStageTap
@@ -1236,7 +1241,7 @@ private fun StageBottomBar(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             StageIconButton(playIcon, if (pb.isPlaying) "暂停" else "播放", play)
-            if (s.episodes.size > 1) StageIconButton(PhoneIcons.SkipForward, "下一集", { playNextEpisode(vm, s); onPoke() })
+            if (stepsEpisodes(s)) StageIconButton(PhoneIcons.SkipForward, "下一集", { playNextEpisode(vm); onPoke() })
             Spacer(Modifier.weight(1f))
             if (s.danmaku.supported) {
                 StageTextButton(if (vm.settings.danmakuEnabled) "弹 开" else "弹 关", { vm.updateSettings { it.copy(danmakuEnabled = !it.danmakuEnabled) }; onPoke() }, vm.settings.danmakuEnabled)
@@ -1285,11 +1290,9 @@ private fun StageScrubber(
     }
 }
 
-private fun playNextEpisode(vm: AppViewModel, s: PlaySession) {
-    val pos = s.episodes.indexOfFirst { it.index == s.currentEpisodeIndex }
-    val next = s.episodes.getOrNull(pos + 1) ?: return vm.showToast("已是最后一集")
-    vm.playEpisode(next.index)
-    vm.showToast("已切换至 ${next.title.ifBlank { "第${pos + 2}集" }}")
+private fun playNextEpisode(vm: AppViewModel) {
+    val next = vm.stepEpisode(+1) ?: return
+    vm.showToast("已切换至 ${next.title.ifBlank { "第${next.index + 1}集" }}")
 }
 
 // ---------------------------------------------------------------- live grid
@@ -1364,18 +1367,16 @@ private fun BoxScope.TileContent(pool: MultiLivePlayerPool, tile: LiveTile) {
 @OptIn(UnstableApi::class)
 @Composable
 private fun TilePlayerSurface(player: Player?, modifier: Modifier) {
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-            }
-        },
-        modifier = modifier,
-        onRelease = { it.player = null },
-        update = { if (it.player !== player) it.player = player },
-    )
+    val orientation by VideoOrientationStore.remember()
+    val texture = !orientation.isDefault
+    key(texture) {
+        AndroidView(
+            factory = { touchPlayerView(it, texture) },
+            modifier = modifier.videoOrientation(orientation),
+            onRelease = { it.player = null },
+            update = { if (it.player !== player) it.player = player },
+        )
+    }
 }
 
 // ---------------------------------------------------------------- lower panel
@@ -1659,10 +1660,16 @@ private fun MoreSheet(vm: AppViewModel, s: PlaySession, card: MediaCard?, grid: 
                 SwitchRow("只听声音", "关闭视频画面，继续播放音频", vm.playback.biliAudioOnly) { vm.playback.toggleBiliAudioOnly() }
             }
             if (!s.isLive) SpeedSection(vm)
+            if (s.source.id != "radio" && !vm.playback.biliAudioOnly) {
+                SectionLabel("画面方向")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VideoOrientationChoices { label, selected, pick -> PhoneChip(label, selected, pick) }
+                }
+            }
             if (s.subtitles.isNotEmpty()) SubtitleSection(vm, s)
             if (s.danmaku.supported) DanmakuSection(vm)
-            if (!s.isLive) SwitchRow("自动连播", "播完自动播放下一集", vm.settings.autoplayNext) { on -> vm.updateSettings { it.copy(autoplayNext = on) } }
-            if (s.hasSkip || s.setsSkip) SkipSection(vm, s)
+            if (!s.isLive) SwitchRow("自动连播", if (s.source == Mode.BILI || s.source == Mode.YOUTUBE) "播完接着播下一集或列表里的下一个视频" else "播完自动播放下一集", vm.settings.autoplayNext) { on -> vm.updateSettings { it.copy(autoplayNext = on) } }
+            if (s.hasSkip || s.canSetSkip) SkipSection(vm, s)
             SwitchRow("后台听视频", "锁屏或切到后台时继续播放声音", vm.playback.backgroundVideoAudio) { on ->
                 vm.playback.backgroundVideoAudio = on
                 vm.showToast(if (on) "已开启后台听视频（锁屏/切后台继续播放声音）" else "已关闭后台听视频")
@@ -1675,6 +1682,7 @@ private fun MoreSheet(vm: AppViewModel, s: PlaySession, card: MediaCard?, grid: 
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!s.isLive) PhoneSecondaryButton("离线下载", { enqueueLongDownload(vm, s, card); close() }, leadingIcon = PhoneIcons.Download)
+                if (canSavePost(s, vm.modeInfo(s.source))) PhoneSecondaryButton("保存视频", { vm.savePost(s); close() }, leadingIcon = PhoneIcons.Download)
                 PhoneSecondaryButton("分享", { shareSession(context, s, card); close() }, leadingIcon = PhoneIcons.Share)
                 if (s.cover.isNotBlank()) PhoneSecondaryButton("下载封面", { vm.downloadCover(vm.sessionCoverUrl(s)); close() }, leadingIcon = PhoneIcons.Download)
             }
@@ -1716,7 +1724,7 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
     }
 }
 
-/** 跳过片头片尾 and, for a MyTV title, how long they are: set by hand, kept for the whole title (#1542). */
+/** 跳过片头片尾 and, for a film or drama, how long they are: set by hand, kept for the whole title (#1542, #1745). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SkipSection(vm: AppViewModel, s: PlaySession) {
@@ -1724,7 +1732,7 @@ private fun SkipSection(vm: AppViewModel, s: PlaySession) {
     SwitchRow("跳过片头片尾", skipSummary(s.skipIntroSec, s.skipOutroSec), vm.settings.skipIntroOutro) { on ->
         vm.updateSettings { it.copy(skipIntroOutro = on) }
     }
-    if (!s.setsSkip) return
+    if (!s.canSetSkip) return
     for ((name, now, set) in listOf(
         Triple("片头", s.skipIntroSec) { sec: Int -> vm.setSkip(sec, s.skipOutroSec) },
         Triple("片尾", s.skipOutroSec) { sec: Int -> vm.setSkip(s.skipIntroSec, sec) },
@@ -1767,7 +1775,7 @@ private fun SubtitleSection(vm: AppViewModel, s: PlaySession) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun DanmakuSection(vm: AppViewModel) {
+internal fun DanmakuSection(vm: AppViewModel, underTabs: Boolean = false) {
     val settings = vm.settings
     SwitchRow("弹幕", if (settings.danmakuBlock.isEmpty()) "显示视频弹幕" else "已屏蔽 ${settings.danmakuBlock.size} 个关键词", settings.danmakuEnabled) { on ->
         vm.updateSettings { it.copy(danmakuEnabled = on) }
@@ -1786,6 +1794,14 @@ internal fun DanmakuSection(vm: AppViewModel) {
     row("显示区域", listOf(0.25f to "1/4", 0.35f to "1/3", 0.5f to "半屏", 0.75f to "3/4", 1f to "全屏"), settings.danmakuArea) { a -> vm.updateSettings { it.copy(danmakuArea = a) } }
     row("字号", listOf(0.8f to "小", 1f to "标准", 1.2f to "大"), settings.danmakuFontScale) { f -> vm.updateSettings { it.copy(danmakuFontScale = f) } }
     row("不透明度", listOf(0.5f to "50%", 0.85f to "85%", 1f to "100%"), settings.danmakuOpacity) { o -> vm.updateSettings { it.copy(danmakuOpacity = o) } }
+    if (underTabs) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        PhoneText("弹幕位置", style = PhoneTypography.meta, color = MyDouyinColors.current.textSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(false, true).forEach { behind ->
+                PhoneChip(danmakuPositionLabel(behind), settings.danmakuBehindHeader == behind, { vm.updateSettings { it.copy(danmakuBehindHeader = behind) } })
+            }
+        }
+    }
 }
 
 /** Live channels: switches the room that is heard (#1508), or with [addToGrid] adds one beside the rest. */
