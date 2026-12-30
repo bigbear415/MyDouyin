@@ -56,6 +56,7 @@ type biliWindow struct {
 	id        uint64
 	lastFocus uint64
 	app       *app
+	home      *biliApp     // lists it; another tab's may be app.bili (#1810)
 	win       *mygo.Window // nil in headless tests; driven directly via bw.view
 
 	player *biliPlayer
@@ -337,7 +338,7 @@ var (
 
 func init() {
 	newBiliOSWindow = (*biliWindow).ensureOSWindow
-	biliSwitchToBili = func(a *app) { a.switchMainMode(modeBili) }
+	biliSwitchToBili = func(a *app) { a.showSession(&browserTab{mode: modeBili, bili: a.bili}) }
 }
 
 // biliFocusMainForBrowse brings the main window to the foreground on MyBili
@@ -556,6 +557,7 @@ func (a *app) biliNewWindow() *biliWindow {
 	bw := &biliWindow{
 		id:     b.nextWinID,
 		app:    a,
+		home:   b,
 		volume: vol,
 		muted:  a.muted,
 		speed:  sp,
@@ -893,11 +895,7 @@ func (bw *biliWindow) close() {
 	bw.teardownPlayer()
 	bw.awayMin, bw.awayOff = false, false
 	bw.closed = true
-	if b := bw.app.bili; b != nil {
-		if idx := slices.Index(b.windows, bw); idx >= 0 {
-			b.windows = slices.Delete(b.windows, idx, idx+1)
-		}
-	}
+	bw.home.windows = slices.DeleteFunc(bw.home.windows, func(w *biliWindow) bool { return w == bw })
 	if bw.win != nil {
 		w := bw.win
 		bw.win = nil

@@ -74,7 +74,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import android.content.res.Configuration
 import dev.margbug.mydouyin.tv.core.relatedSearches
-import dev.margbug.mydouyin.tv.ui.DOUYIN_RECOMMEND_CHANNELS
+import dev.margbug.mydouyin.tv.ui.DOUYIN_SWIPE_CHANNELS
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -331,7 +331,7 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
 @Composable
 private fun HeaderModeActions(vm: AppViewModel) {
     val tokens = MyDouyinColors.current
-    val gridToggle = vm.mode == Mode.DOUYIN && vm.channelId in DOUYIN_RECOMMEND_CHANNELS
+    val gridToggle = vm.mode == Mode.DOUYIN && vm.channelId in DOUYIN_SWIPE_CHANNELS
     val importBooks = vm.mode == Mode.FANQIE && vm.channelId == "shelf"
     val bookSources = vm.mode == Mode.FANQIE && !importBooks
     val comicSources = vm.supportsComicSources(vm.mode)

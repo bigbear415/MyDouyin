@@ -50,6 +50,11 @@ type MarketItem struct {
 	SHA256        string   `json:"sha256,omitempty"`
 	Official      bool     `json:"official,omitempty"`
 	IconPNG       []byte   `json:"-"`
+	// Source is the user's subscription the item came from, "" for the
+	// official market. ReplacesOfficial marks one that takes the place of an
+	// official plugin of the same id.
+	Source           string `json:"-"`
+	ReplacesOfficial bool   `json:"-"`
 }
 
 // MarketIndex is the JSON payload served by a Plugin Market subscription URL.
@@ -268,18 +273,18 @@ func SeedMarketItems() []MarketItem {
 		},
 		{
 			ID:            "cctv",
-			Name:          "MyCCTV",
-			Label:         "央视直播",
-			LabelEn:       "CCTV Live",
+			Name:          "MyTVLive",
+			Label:         "电视直播",
+			LabelEn:       "Live TV",
 			Version:       cctvVer,
 			Author:        "MyDouyin Official",
-			Description:   "21 路央视官方电视直播（CCTV-1 至 CCTV-17、中文国际欧美版与 CCTV-4K），含 EPG 节目单、正在播出提示、多云 CDN 多线路多码率切换与纯伴音线路",
-			DescriptionEn: "21 official CCTV live TV channels with EPG program guide, multi-CDN redundant lines, bitrate variants, and audio-only companion streams",
+			Description:   "央视官方直播、全国卫视（央视频官方源）与荔枝网广东地方台/广播，含 EPG 节目单、正在播出提示、多清晰度线路与实时节目搜索",
+			DescriptionEn: "Official CCTV channels, national satellite TV via Yangshipin, and GDTV/Lizhi Guangdong TV and radio with EPG and multi-quality lines",
 			Group:         GroupLiveHub,
 			AccentColor:   "#C8281E",
 			Capabilities:  cctvCaps,
-			Tags:          []string{"官方精选", "电视直播", "央视", "EPG 节目单", "高清直播"},
-			TagsEn:        []string{"Official", "Live TV", "CCTV", "EPG Guide", "HD Streams"},
+			Tags:          []string{"官方精选", "电视直播", "央视", "卫视", "广东台", "EPG 节目单"},
+			TagsEn:        []string{"Official", "Live TV", "CCTV", "Satellite TV", "GDTV", "EPG Guide"},
 			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/cctv-" + cctvVer + ".mdp",
 			Official:      true,
 			IconPNG:       cctvPNG,
@@ -547,18 +552,23 @@ func fetchMarketWithDefault(ctx context.Context, client *http.Client, defaultURL
 		byID[it.ID] = i
 	}
 
-	merge := func(remote []MarketItem) {
+	merge := func(remote []MarketItem, source string) {
 		for _, it := range remote {
 			it.ID = strings.TrimSpace(it.ID)
 			if it.ID == "" {
 				continue
 			}
+			if it.Source = source; source != "" {
+				it.Official = false // only the official market says so
+			}
 			if idx, exists := byID[it.ID]; exists {
 				prev := items[idx]
-				if prev.Official && strings.TrimSpace(prev.Version) != "" && strings.TrimSpace(it.Version) != "" &&
+				official := prev.Official || prev.ReplacesOfficial
+				if official && strings.TrimSpace(prev.Version) != "" && strings.TrimSpace(it.Version) != "" &&
 					CompareVersions(prev.Version, it.Version) > 0 {
 					continue
 				}
+				it.ReplacesOfficial = source != "" && official
 				if len(it.IconPNG) == 0 {
 					it.IconPNG = prev.IconPNG
 				}
@@ -582,7 +592,7 @@ func fetchMarketWithDefault(ctx context.Context, client *http.Client, defaultURL
 	var defaultErr error
 	if src := strings.TrimSpace(defaultURL); src != "" {
 		if idx, err := FetchMarketIndex(ctx, hc, src); err == nil {
-			merge(idx.Plugins)
+			merge(idx.Plugins, "")
 		} else {
 			defaultErr = err
 		}
@@ -601,7 +611,7 @@ func fetchMarketWithDefault(ctx context.Context, client *http.Client, defaultURL
 			}
 			continue
 		}
-		merge(idx.Plugins)
+		merge(idx.Plugins, src)
 	}
 	if defaultErr != nil {
 		return items, defaultErr

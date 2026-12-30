@@ -989,8 +989,34 @@ func (a *app) pluginPosterCardWithAspect(
 			if p != nil && p.img != nil && card.PosterURL != "" {
 				bmp = p.img.getSized(card.PosterURL, coverEdge)
 			}
+			isLogoTile := false
 			if bmp != nil {
-				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
+				bw, bh := bmp.Size()
+				isLogoTile = strings.EqualFold(strings.TrimSpace(card.ContentKind), "tv_live") &&
+					bw > 0 && bh > 0 && (float32(bw) < float32(bh)*1.55 || bw <= 240)
+				if isLogoTile {
+					hasFooter := pluginFirstNonEmpty(badgeOverride, card.Remarks) != ""
+					footH := onOff(hasFooter, float32(26), float32(8))
+					stageH := max(float32(36), posterH-footH)
+					badgeH := min(float32(50), max(float32(34), stageH-14))
+					badgeW := min(float32(104), max(float32(72), cardW*0.54))
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+						Gradient(pal.raised, pal.well, 160)
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(stageH).Center().Children(func() {
+						badgeBg := onOff(pal.dark, ui.Hex("#F3F5F8"), white)
+						badgeBd := onOff(pal.dark, ui.RGBA(255, 255, 255, 0.22), pal.cardBorder)
+						badge := ui.Box(c).Size(badgeW, badgeH).Radius(10).Padding(6, 12).
+							Background(badgeBg).Border(1, badgeBd)
+						if !pal.dark {
+							badge.Shadow(0, 2, 8, -2, pal.cardShadow)
+						}
+						badge.Children(func() {
+							ui.Image(c, bmp).Fill().Fit(ui.Contain).Transition(coverFadeFor(bmp))
+						})
+					})
+				} else {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
+				}
 			} else if isRadio {
 				renderRadioProceduralCover(c, key, card, cardW, false)
 			}
@@ -1037,15 +1063,24 @@ func (a *app) pluginPosterCardWithAspect(
 			remark := pluginFirstNonEmpty(badgeOverride, card.Remarks)
 			if remark != "" || release != "" {
 				remBottom := onOff(watched > 0, float32(3), 0)
-				ui.Column(c).Absolute().Left(0).Right(0).Bottom(remBottom).Padding(16, 8, 7, 8).Gap(2).
-					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.82), 180).AlignItems(ui.Stretch).Children(func() {
-					if release != "" {
-						rawText(c, release).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
-					}
-					if remark != "" {
-						rawText(c, remark).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine().MinWidth(0)
-					}
-				})
+				if isLogoTile && release == "" {
+					footBg := onOff(pal.dark, ui.RGBA(255, 255, 255, 0.05), ui.RGBA(15, 23, 42, 0.045))
+					ui.Row(c).Absolute().Left(0).Right(0).Bottom(remBottom).Height(26).Padding(0, 9).Gap(5).
+						AlignItems(ui.Center).Background(footBg).Children(func() {
+						ui.Box(c).Size(5, 5).Radius(2.5).Background(ui.Hex("#EF4444"))
+						rawText(c, remark).FontSize(11).FontWeight(boldWeight(500)).TextColor(pal.muted).SingleLine().MinWidth(0)
+					})
+				} else {
+					ui.Column(c).Absolute().Left(0).Right(0).Bottom(remBottom).Padding(16, 8, 7, 8).Gap(2).
+						Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.82), 180).AlignItems(ui.Stretch).Children(func() {
+						if release != "" {
+							rawText(c, release).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
+						}
+						if remark != "" {
+							rawText(c, remark).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine().MinWidth(0)
+						}
+					})
+				}
 			}
 			a.pluginCardHoverPreview(c, p, poster, card)
 			a.watchBar(c, watched, pal.accent)
@@ -1227,6 +1262,8 @@ func (a *app) pluginHomeHead(c *ui.Context, p *pluginApp) {
 			sub = "追更书架与多源漫画发现"
 		} else if isRadioPlugin(p) {
 			sub = "全球直播电台精选与最近收听"
+		} else if p.manifest.EffectiveGroup() == plugin.GroupLiveHub {
+			sub = "央视、全国卫视、地方台与广播直播"
 		} else if p.hasCap(plugin.CapShortDrama) {
 			sub = "热播电影、剧集、动漫、短剧与你的续看片单"
 		}

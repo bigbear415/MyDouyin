@@ -226,6 +226,11 @@ type pluginPlayer struct {
 	descOpen     bool
 	footScroll   ui.ScrollState
 
+	audioMainTab     int
+	audioMainTouched bool
+	audioSideTab     int
+	transcript       pluginTranscriptState
+
 	danmaku   []dmBullet
 	dm        dmField
 	dmLoaded  bool
@@ -596,6 +601,7 @@ func (pl *pluginPlayer) releasePlayer() {
 	pl.pl = players{}
 	pl.seeking = false
 	pl.knownDur = 0
+	pl.transcript.stop()
 	if pl.previewImg != nil {
 		pl.previewImg.clear()
 		pl.previewImg = nil
@@ -817,15 +823,26 @@ func (pl *pluginPlayer) seekMedia(t time.Duration) {
 	pl.finished = false
 }
 
+// playableFrom is the episode delta on from the one playing, past those
+// locked (#1830), or -1 for none.
+func (pl *pluginPlayer) playableFrom(delta int) int {
+	for i := pl.epIdx + delta; i >= 0 && i < len(pl.episodes); i += delta {
+		if !pl.episodes[i].Locked {
+			return i
+		}
+	}
+	return -1
+}
+
 func (pl *pluginPlayer) canPrev() bool {
-	return pl != nil && len(pl.episodes) > 1 && pl.epIdx > 0
+	return pl != nil && pl.playableFrom(-1) >= 0
 }
 
 func (pl *pluginPlayer) canNext() bool {
 	if pl == nil {
 		return false
 	}
-	if len(pl.episodes) > 1 && pl.epIdx >= 0 && pl.epIdx+1 < len(pl.episodes) {
+	if pl.epIdx >= 0 && pl.playableFrom(1) >= 0 {
 		return true
 	}
 	return len(pl.episodes) == 0 && strings.TrimSpace(pl.stream.NextEpisodeToken) != ""
@@ -1134,8 +1151,7 @@ func (a *app) pluginStepEpisodeFor(p *pluginApp, delta int) {
 	}
 	pl := p.player
 	if len(pl.episodes) > 1 {
-		next := pl.epIdx + delta
-		if next >= 0 && next < len(pl.episodes) {
+		if next := pl.playableFrom(delta); next >= 0 {
 			a.pluginPlayEpisodeFor(p, next)
 			return
 		}
@@ -1661,7 +1677,7 @@ func pluginMatchEpisodeIndex(eps []plugin.EpisodeItem, wantToken string, wantNum
 			return wantNum - 1
 		}
 	}
-	return 0
+	return plugin.FirstPlayable(eps)
 }
 
 func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken, preferredProviderID string, resume time.Duration) {
@@ -2562,10 +2578,10 @@ func (a *app) pluginFinish(p *pluginApp, pl *pluginPlayer) {
 		pl.stopReported = true
 		a.pluginEmitPlayProgress(p, pl, plugin.PlayEventStop, pl.currentPos(), pl.duration(), true)
 	}
-	if len(pl.episodes) > 1 && pl.epIdx >= 0 && pl.epIdx+1 < len(pl.episodes) {
-		nextIdx := pl.epIdx + 1
+	if nextIdx := pl.playableFrom(1); pl.epIdx >= 0 && nextIdx >= 0 {
+		cur := pl.epIdx
 		a.postTab(p, func() {
-			if a.pluginAlive(p) && p.player == pl && pl.epIdx+1 == nextIdx {
+			if a.pluginAlive(p) && p.player == pl && pl.epIdx == cur {
 				a.pluginPlayEpisodeFor(p, nextIdx)
 			}
 		})
@@ -2650,11 +2666,13 @@ func (a *app) pluginSideEpisodes(p *pluginApp, pl *pluginPlayer) func() []sideOp
 		return nil
 	}
 	return func() []sideOption {
-		labels := make([]string, len(pl.episodes))
+		var out []sideOption
 		for i, ep := range pl.episodes {
-			labels[i] = pluginEpisodeLabel(ep, i)
+			if !ep.Locked {
+				out = append(out, sideOption{label: pluginEpisodeLabel(ep, i), on: i == pl.epIdx, pick: func() { a.pluginPlayEpisodeFor(p, i) }})
+			}
 		}
-		return sideOptions(labels, pl.epIdx, func(idx int) { a.pluginPlayEpisodeFor(p, idx) })
+		return out
 	}
 }
 
@@ -2678,6 +2696,9 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		// (#1750), so it starts open at any width.
 		pl.drawerOpen = pl.drawerFull.start(a.theater, pluginIsWaterfall(p) || winW >= pluginPlayerDrawerDefaultMinW)
 		pl.drawerInit = true
+	}
+	if !a.fullScreen() && a.pluginPodcastPlayerView(c, p, pl, winW) {
+		return
 	}
 	pl.drawerFull.follow(a.theater, &pl.drawerOpen)
 
@@ -3135,15 +3156,16 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 
 		ui.Scroll(c.Key(prefix + "-drawer-scroll")).Grow(1).Padding(12).Gap(14).TrackScroll(&pl.drawerScroll).Children(func() {
 			seasons, displayIndices := pl.drawerEpisodes()
-			canDownload := len(displayIndices) > 1 && !pl.detailLoading && !pl.episodesPartial &&
+			playable := slices.DeleteFunc(slices.Clone(displayIndices), func(i int) bool { return pl.episodes[i].Locked })
+			canDownload := len(playable) > 1 && !pl.detailLoading && !pl.episodesPartial &&
 				!pl.isLive() && !pl.isAudioStage() && pl.stream.StreamURL != "" &&
 				pl.detail.Card.ContentKind != plugin.ContentKindGallery
 			download := func() {
 				ui.Box(c).Grow(1)
 				if episodePickPill(c.Key(prefix + "-drawer-pick")) {
-					a.pluginPickEpisodes(p, pl, displayIndices)
+					a.pluginPickEpisodes(p, pl, playable)
 				}
-				a.pluginDownloadAllPill(c.Key(prefix+"-drawer-download"), p, pl, displayIndices)
+				a.pluginDownloadAllPill(c.Key(prefix+"-drawer-download"), p, pl, playable)
 			}
 			if len(pl.detail.Variants) > 1 {
 				ui.Column(c.Key(prefix + "-variants")).Gap(8).Children(func() {
@@ -3272,9 +3294,14 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 						} else if ep.ProgressPercent > 0 {
 							fullLbl += fmt.Sprintf(" · %.0f%%", ep.ProgressPercent)
 						}
+						if ep.Note != "" {
+							fullLbl += " · " + ep.Note
+						}
 						eb := ui.ButtonBase(c.Key(fmt.Sprintf("%s-ep:%d:%s", prefix, epIdx, ep.ID))).Width(cellW).Height(34).PaddingX(6).
-							Radius(8).Center().FocusRing(false).Label(rawStr(fullLbl)).Tooltip(rawStr(fullLbl))
+							Radius(8).Center().FocusRing(false).Label(rawStr(fullLbl)).Tooltip(rawStr(fullLbl)).Disabled(ep.Locked)
 						switch {
+						case ep.Locked:
+							eb.Border(1, pal.hairline)
 						case active:
 							eb.Background(pal.accent).Border(1, pal.accent)
 						case watched:
@@ -3284,7 +3311,9 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 						}
 						eb.Children(func() {
 							tc := pal.text
-							if active {
+							if ep.Locked {
+								tc = pal.faint
+							} else if active {
 								tc = white
 							} else if watched {
 								tc = pal.muted
@@ -3472,7 +3501,7 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 			c.After(controlsHideAfter)
 		}
 
-		a.pluginControls(c, p, pl, pl.currentPos(), dur, bounds.W, alpha, wantControls)
+		a.pluginControls(c, p, pl, pl.currentPos(), dur, bounds.W, alpha, wantControls, false)
 		if !overBar { // the seek bar's preview picture comes up there
 			a.pluginSkipButton(c, p, pl, at, dur)
 		}
@@ -3744,7 +3773,7 @@ const (
 
 const pluginPlayerBarBase = 20 + 32 + 110 + 33 + 32 + 32 + 5*4 + 8
 
-func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, dur time.Duration, w, alpha float32, active bool) {
+func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, dur time.Duration, w, alpha float32, active bool, audioDock bool) {
 	if alpha <= 0.01 && !active {
 		return
 	}
@@ -3776,9 +3805,13 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 		pluginPlayerBarClear:      73,
 		pluginPlayerBarRotate:     onOff(a.canShowRotateButton(), float32(rotationButtonSize+4), 0),
 	})
-	col := ui.Column(c.Key(prefix+"-controls")).Absolute().Left(0).Right(0).Bottom(0).
-		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.65), 180)
+	col := ui.Column(c.Key(prefix + "-controls")).Absolute().Left(0).Right(0).Bottom(0)
+	if audioDock {
+		col.Background(ui.Hex("#0F172A")).Justify(ui.Center)
+	} else {
+		col.Opacity(alpha).Translate(0, (1-alpha)*8).
+			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.65), 180)
+	}
 	if !active {
 		col.PassThrough()
 	}
@@ -3837,7 +3870,7 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 
 			ui.Box(c).Grow(1)
 
-			if show[pluginPlayerBarClear] && toggleChip(c.Key(prefix+"-clear"), "清屏", a.clear).Clicked() {
+			if !audioDock && show[pluginPlayerBarClear] && toggleChip(c.Key(prefix+"-clear"), "清屏", a.clear).Clicked() {
 				a.setClear(!a.clear)
 			}
 			if show[pluginPlayerBarSubtitle] {
@@ -3856,29 +3889,33 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 				a.dramaSkipMenu(c, show[pluginPlayerBarSkip], prefix+"-skip", &pl.skip, at, dur, pl.skipHint(dur))
 			}
 			a.pluginVolumeButton(c, p, pl)
-			a.fitButton(c, prefix+"-fit", fit)
+			if !audioDock {
+				a.fitButton(c, prefix+"-fit", fit)
+			}
 
-			if canDownload && show[pluginPlayerBarDownload] {
+			if !audioDock && canDownload && show[pluginPlayerBarDownload] {
 				a.pluginDownloadButton(c, p, pl)
 			}
 			if show[pluginPlayerBarExt] {
 				a.extPlayerButton(c, prefix+"-ext", func() { a.pluginHandoffFor(p) })
 			}
-			if show[pluginPlayerBarSplit] {
-				a.splitButton(c)
-			}
-			if !pl.isAudioStage() && show[pluginPlayerBarPip] && iconButton(c.Key(prefix+"-pip"), iconPip, 16, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
-				a.setPip(!a.pipOn)
-			}
-			if iconButton(c.Key(prefix+"-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
-				a.toggleTheater()
-			}
-			full := a.videoFull()
-			if show[pluginPlayerBarRotate] {
-				a.rotateVideoButton(c)
-			}
-			if iconButton(c.Key(prefix+"-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
-				a.toggleFullScreen()
+			if !audioDock {
+				if show[pluginPlayerBarSplit] {
+					a.splitButton(c)
+				}
+				if !pl.isAudioStage() && show[pluginPlayerBarPip] && iconButton(c.Key(prefix+"-pip"), iconPip, 16, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
+					a.setPip(!a.pipOn)
+				}
+				if iconButton(c.Key(prefix+"-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
+					a.toggleTheater()
+				}
+				if show[pluginPlayerBarRotate] {
+					a.rotateVideoButton(c)
+				}
+				full := a.videoFull()
+				if iconButton(c.Key(prefix+"-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
+					a.toggleFullScreen()
+				}
 			}
 			if hasDrawer && show[pluginPlayerBarDrawer] && chip(c.Key(prefix+"-drawer-toggle"), onOff(pl.drawerOpen, "收起栏", "展开栏"), pl.drawerOpen).Label(tl("切换侧栏")).Clicked() {
 				pl.drawerOpen = !pl.drawerOpen

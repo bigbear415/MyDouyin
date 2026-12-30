@@ -39,6 +39,8 @@ var (
 type dyAPI interface {
 	Feed() ([]dy.Video, error)
 	AppRecommend() dy.Pager[dy.Video]
+	Nearby(city string) dy.Pager[dy.Video]
+	Cities() (dy.Cities, error)
 	Picks(tab int) dy.Pager[dy.Video]
 	FollowFeed() dy.Pager[dy.Video]
 	FollowLive() ([]dy.Video, error)
@@ -145,7 +147,10 @@ type dyMode struct {
 	dm             dyDMState
 
 	seenMu   sync.Mutex
-	feedSeen []string // what 推荐 and App 推荐 showed, oldest first
+	feedSeen []string // what 推荐, App 推荐 and 同城 showed, oldest first
+
+	cityMu     sync.Mutex
+	cityFilter []FilterGroup // 同城's, once Douyin listed its cities
 
 	emojiMu        sync.Mutex
 	emojiList      []dy.Emoji
@@ -273,6 +278,7 @@ func dyErr(err error) error {
 var dyChannels = []ChannelTab{
 	{ID: "recommend", Title: "推荐", Kind: "short_feed"},
 	{ID: "app", Title: "App 推荐", Kind: "short_feed"},
+	{ID: "nearby", Title: "同城", Kind: "grid"},
 	{ID: "picks", Title: "精选", Kind: "grid"},
 	{ID: "follow", Title: "关注", Kind: "grid"},
 	{ID: "follow_live", Title: "关注直播", Kind: "live"},
@@ -316,6 +322,35 @@ func (m *dyMode) settings() Settings {
 func (m *dyMode) Channels(context.Context) ([]ChannelTab, error) {
 	hidden := m.settings().HiddenDouyinChannels
 	return slices.DeleteFunc(slices.Clone(dyChannels), func(ch ChannelTab) bool { return slices.Contains(hidden, ch.ID) }), nil
+}
+
+// nearbyFilter is 同城's cities (#1860): the one of the IP address, the popular
+// ones, then the rest by pinyin. Without a list 同城 still shows the city asked for.
+func (m *dyMode) nearbyFilter() []FilterGroup {
+	m.cityMu.Lock()
+	defer m.cityMu.Unlock()
+	if m.cityFilter != nil {
+		return m.cityFilter
+	}
+	cities, err := m.api().Cities()
+	if err != nil {
+		log.Printf("dy: 同城's cities: %v", err)
+		return nil
+	}
+	auto := "自动定位"
+	if cities.Here.Name != "" {
+		auto = "自动定位（" + cities.Here.Name + "）"
+	}
+	opts := []FilterOption{{Label: auto}}
+	listed := map[string]bool{}
+	for _, city := range slices.Concat(cities.Hot, cities.All) {
+		if !listed[city.Code] {
+			listed[city.Code] = true
+			opts = append(opts, FilterOption{Value: city.Code, Label: city.Name})
+		}
+	}
+	m.cityFilter = []FilterGroup{{Key: "city", Label: "城市", Options: opts}}
+	return m.cityFilter
 }
 
 func dyPicksFilter(tabs []dy.Tab) FilterGroup {
@@ -372,6 +407,11 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		}
 	case "app":
 		start = m.api().AppRecommend
+	case "nearby":
+		city := q.Filter.Get("city")
+		pageKey = "nearby:" + city
+		filters = m.nearbyFilter()
+		start = func() dy.Pager[dy.Video] { return m.api().Nearby(city) }
 	case "picks":
 		tabs := dy.VisibleTabs(m.settings().HiddenDouyinPickTabs)
 		tabID := dyPicksTab(tabs, q.Filter.Get("tab"))
@@ -481,9 +521,9 @@ func dyPortraitFeed(app, web dy.Pager[dy.Video]) dy.Pager[dy.Video] {
 	}
 }
 
-// dyRecommends reports whether channel is 推荐 or App 推荐, which follow the same rules.
+// dyRecommends reports whether channel is 推荐, App 推荐 or 同城, which follow the same rules.
 func dyRecommends(channel string) bool {
-	return channel == "" || channel == "recommend" || channel == "app"
+	return channel == "" || channel == "recommend" || channel == "app" || channel == "nearby"
 }
 
 // takeUnseen parts cards into those 推荐 has not shown before, in this run or
@@ -526,11 +566,11 @@ func (m *dyMode) takeUnseen(cards []MediaCard) (fresh, shown []MediaCard) {
 	return fresh, shown
 }
 
-// feedCards is vs as channel's cards. 推荐, App 推荐 and 精选 leave out 不感兴趣's
+// feedCards is vs as channel's cards. 推荐, App 推荐, 同城 and 精选 leave out 不感兴趣's
 // videos, one by one, and live rooms where 跳过直播 is on. As on the desktop
-// (#908, #909), the first two also leave out 已屏蔽作者's and, where 跳过广告带货
+// (#908, #909), the first three also leave out 已屏蔽作者's and, where 跳过广告带货
 // is on, ads, which 精选 does only when asked to (#1373). 屏蔽关键词 work in all
-// three (#1479); what the viewer asked for (搜索, 作者主页, 历史...) keeps them.
+// four (#1479); what the viewer asked for (搜索, 作者主页, 历史...) keeps them.
 func (m *dyMode) feedCards(ctx context.Context, channel string, vs []dy.Video) []MediaCard {
 	feed := dyRecommends(channel)
 	if !feed && channel != "picks" {
@@ -1569,6 +1609,9 @@ func (m *dyMode) PostComment(_ context.Context, req CommentPostRequest) (Comment
 			}
 		}
 		return Comment{}, dyErr(err)
+	}
+	if c.ReplyToReplyID == "" {
+		c.ReplyToReplyID = req.ReplyToReplyID
 	}
 	cm := shortComment(m.e, ModeDouyin, c)
 	_, emojiMap := m.loadEmojis()
@@ -2897,7 +2940,8 @@ func shortComment(e *env, mode Mode, c dy.Comment) Comment {
 	}
 	return Comment{
 		ID: c.ID, Author: c.Author, Avatar: e.ImageURL(mode, c.Avatar), Text: c.Text, Images: images,
-		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, LikeCount: int64(c.Likes), Liked: c.Liked, ReplyCount: int64(c.Replies),
+		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, ReplyToReplyID: c.ReplyToReplyID,
+		LikeCount: int64(c.Likes), Liked: c.Liked, ReplyCount: int64(c.Replies),
 		Translatable: mode == ModeTikTok && needsTranslation(c.Text),
 	}
 }

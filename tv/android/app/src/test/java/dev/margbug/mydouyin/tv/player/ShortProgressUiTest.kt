@@ -752,7 +752,7 @@ class ShortProgressUiTest {
         composeRule.onNodeWithContentDescription("播放进度").assertExists()
 
         // Clean screen from the share / more sheet hides it; 退出清屏 brings it back.
-        composeRule.onNodeWithContentDescription("分享和更多").performClick()
+        composeRule.onNodeWithContentDescription("播放设置").performClick()
         composeRule.onNodeWithText("清屏").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
@@ -842,6 +842,11 @@ class ShortProgressUiTest {
 
         composeRule.onNodeWithText("02:30 / 10:00").assertExists()
         for (text in listOf("选集", "上一集", "下一集")) composeRule.onNode(hasText(text) and hasClickAction()).assertExists()
+        // Its speed is a press away, the panel staying open for the next one (#1852).
+        for (text in listOf("倍速 1.0×", "倍速 1.25×")) composeRule.onNode(hasText(text) and hasClickAction()).performClick()
+        composeRule.onNode(hasText("倍速 1.5×") and hasClickAction()).assertExists()
+        assertEquals(1.5f, vm.playback.speed)
+        assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
 
         // 3. Live session hides the progress bar and does not seek.
         val seeks = fakePlayer.seeks.size

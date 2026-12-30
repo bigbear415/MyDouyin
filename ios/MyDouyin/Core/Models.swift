@@ -491,6 +491,7 @@ struct CommentReplyItem: Hashable, Sendable {
     var avatarURL: URL? = nil
     var avatarMood: ArtworkMood = .slateCobalt
     var replyTo: String = ""
+    var replyToReplyId: String = ""
     var location: String = ""
     var likeCount: Int = 0
     var liked: Bool = false
@@ -546,6 +547,7 @@ struct CommentItem: Hashable, Sendable {
     var isVIP: Bool = false
     var isAuthor: Bool = false
     var replyTo: String = ""
+    var replyToReplyId: String = ""
     var score: String = ""
     var segments: [CommentSegment] = []
     var translatable: Bool = false

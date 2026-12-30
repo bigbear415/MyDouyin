@@ -316,6 +316,7 @@ func (a *app) ensureHG() *hgApp {
 		res, _ = hg.NewReservationStore("")
 	}
 	h.res = res
+	h.producers = hg.NewProducerStore(a.hgDir())
 	a.hg = h
 	a.hgTakeSyncedHistory() // what a paired device synced before MyHongguo opened
 	// Split view can load Discover before the main window checks cloud data.
@@ -1053,6 +1054,8 @@ func (a *app) releaseIdleWebViews() {
 	}
 	a.destroyGuestLiveSignerIfIdle()
 	cctvH5E.destroyIfIdle()
+	cctvYSP.destroyIfIdle()
+	cctvGDTv.destroyIfIdle()
 }
 
 // scheduleHeapTrim coalesces an asynchronous FreeOSMemory pass after dropping

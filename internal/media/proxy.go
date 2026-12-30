@@ -153,6 +153,7 @@ type proxyRoute struct {
 	client         *http.Client // fetches source upstream
 	filterAds      bool
 	h5e            bool // CCTV H5E-encrypted live video (see h5e_live.go)
+	cmg            bool // 央视频 CMG-encrypted live video (see h5e_live.go)
 	sessionID      string
 	live           bool
 	liveDelay      time.Duration
@@ -2078,6 +2079,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		client:            client,
 		filterAds:         opts.FilterAds && vod,
 		h5e:               cctvH5ESource(source),
+		cmg:               yspCMGSource(source),
 		sessionID:         hex.EncodeToString(signKey[:]),
 		live:              !vod,
 		passthrough:       opts.passthrough,
@@ -2372,10 +2374,20 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			peek64, _ = br.Peek(64)
 		}
 		if !route.passthrough && len(kept.data) == 0 {
+			// counted has what a live plan reads, on this connection and
+			// those it opens after, show as the route's progress.
+			counted := func() *http.Client {
+				resp.Body = &progressReadCloser{progressReader{r: resp.Body, onBytes: route.noteBytes}, resp.Body}
+				return wrapClientWithProgress(client, nil, route.noteBytes)
+			}
 			// An FLV, live or not, whatever its address says, which only
 			// its first bytes tell.
 			if sig, _ := br.Peek(9); isFLVHeader(sig) {
-				plan, ferr := newFLVPlan(probeCtx, routeCtx, client, source, hdrs, resp, vod, detach)
+				planClient := client
+				if !vod {
+					planClient = counted()
+				}
+				plan, ferr := newFLVPlan(probeCtx, routeCtx, planClient, source, hdrs, resp, vod, detach)
 				if ferr != nil {
 					routeCancel()
 					return "", nil, ferr
@@ -2393,7 +2405,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				// FLV does (#30). Peek returns what there is of a shorter
 				// body, as a playlist's.
 				if sig, _ := br.Peek(3 * tsPacketSize); isTSStart(sig) {
-					plan, terr := newTSLivePlan(probeCtx, routeCtx, client, source, hdrs, resp, detach, opts.mfRawMP2)
+					plan, terr := newTSLivePlan(probeCtx, routeCtx, counted(), source, hdrs, resp, detach, opts.mfRawMP2)
 					if terr != nil {
 						routeCancel()
 						return "", nil, terr
@@ -2948,6 +2960,10 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if route.h5e && leaf == "seg.ts" && r.Method == http.MethodGet {
 		route.serveH5ESegment(reqCtx, w, r, target)
+		return
+	}
+	if route.cmg && leaf == "seg.ts" && r.Method == http.MethodGet {
+		route.serveCMGSegment(reqCtx, w, r, target)
 		return
 	}
 

@@ -123,6 +123,7 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/tvbox/sources/import", c.tvImportSources)
 	mode("DELETE /api/v1/tvbox/sources/{id}", c.tvRemoveSource)
 	mode("POST /api/v1/tvbox/sources/{id}/activate", c.tvActivate)
+	mode("POST /api/v1/tvbox/depots/activate", c.tvActivateDepot)
 	mode("GET /api/v1/tvbox/disk/list", c.tvDiskList)
 	mode("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
 	mode("GET /api/v1/fanqie/chapter", c.fqChapter)
@@ -160,10 +161,14 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
 	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
 	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
+	mode("POST /api/v1/hongguo/reservations", c.hgCreateReservation)
 	mode("POST /api/v1/hongguo/sync", c.hgSync)
 	mode("POST /api/v1/hongguo/check-updates", c.hgCheckUpdates)
 	mode("GET /api/v1/hongguo/backup", c.hgExportBackup)
 	mode("POST /api/v1/hongguo/backup", c.hgImportBackup)
+	mode("POST /api/v1/hongguo/danmaku", c.hgPostDanmaku)
+	mode("POST /api/v1/hongguo/reviews", c.hgPostReview)
+	mode("POST /api/v1/hongguo/reviews/like", c.hgLikeReview)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
 	mode("GET /api/v1/douyin/dms/{id}", c.dyDMThread)
 	mode("POST /api/v1/douyin/dms/{id}", c.dyDMSend)
@@ -1306,6 +1311,9 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 				card.Aspect = Aspect9x16
 			} else {
 				card.Aspect = Aspect2x3
+			}
+			if it.ContentKind == "short_drama" { // plays in the vertical player again (#1825)
+				card.Extra["contentKind"] = it.ContentKind
 			}
 			if e, ok := plugin.ParseEpisodeRef(it.EpisodeTitle); ok && e.Season != plugin.NoSeason {
 				card.Subtitle = "看到" + e.String()

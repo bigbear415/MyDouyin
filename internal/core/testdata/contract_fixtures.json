@@ -317,6 +317,7 @@
             "author": "作者",
             "avatar": "https://example.com/avatar.jpg",
             "replyTo": "观众",
+            "replyToReplyId": "c1",
             "text": "谢谢",
             "timeText": "刚刚",
             "location": "浙江",
@@ -348,7 +349,8 @@
             "size": 2
           }
         ],
-        "translatable": true
+        "translatable": true,
+        "replyToReplyId": "c0"
       }
     ],
     "nextCursor": "p2",
@@ -1630,6 +1632,8 @@
     "doubleTapSeek": false,
     "danmakuBehindHeader": true,
     "autoNextShuffle": true,
+    "douyinPauseAtEnd": true,
+    "douyinCompactRail": true,
     "showAINotice": true,
     "backgroundPlayback": true,
     "incognito": true,
@@ -1727,6 +1731,14 @@
   },
   "tvboxSources": {
     "activeSubId": "sub-1",
+    "depots": [
+      {
+        "id": "https://example.com/a.json",
+        "name": "一号仓",
+        "url": "https://example.com/a.json",
+        "active": true
+      }
+    ],
     "disks": [
       {
         "id": "d1",

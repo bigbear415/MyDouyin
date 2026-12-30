@@ -393,6 +393,10 @@ func (a *app) pluginVideoCard(
 			tabOpener = func(bg bool) { a.browserOpenPluginCardTab(p.id, card, bg) }
 		}
 	}
+	handled := a.browserHandleVideoClick
+	if card.ContentKind == plugin.ContentKindList { // a list is no video
+		handled = a.browserHandleCardClick
+	}
 	if p != nil {
 		a.browserCardWithCoverMenu(cardBox, p.img, card.PosterURL, p.id, title, card.ID, tabOpener)
 	} else if tabOpener != nil {
@@ -457,7 +461,7 @@ func (a *app) pluginVideoCard(
 			})
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(10).
 				Border(1, onOff(cardBox.Hovered(), pal.accent.Alpha(0.4), pal.cardBorder)).PassThrough()
-			if coverBtn.Clicked() && !a.browserHandleCardClick(coverBtn, tabOpener) && onPick != nil {
+			if coverBtn.Clicked() && !handled(coverBtn, tabOpener) && onPick != nil {
 				onPick(card)
 			}
 		})
@@ -471,7 +475,7 @@ func (a *app) pluginVideoCard(
 					TextColor(onOff(cardBox.Hovered() || titleBtn.Hovered(), pal.accent, pal.strong)).MaxLines(2)
 			})
 		})
-		if titleBtn.Clicked() && !a.browserHandleCardClick(titleBtn, tabOpener) && onPick != nil {
+		if titleBtn.Clicked() && !handled(titleBtn, tabOpener) && onPick != nil {
 			onPick(card)
 		}
 

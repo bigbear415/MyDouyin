@@ -49,7 +49,7 @@ func contractFixtures() map[string]any {
 	settings := defaultSettings
 	settings.DanmakuBlock = []string{"剧透"}
 	settings.DanmakuBehindHeader, settings.ShowAINotice = true, true
-	settings.AutoNextShuffle = true
+	settings.AutoNextShuffle, settings.DouyinPauseAtEnd, settings.DouyinCompactRail = true, true, true
 	settings.PreferredQuality = "1080P"
 	settings.BiliAudioQuality = "flac"
 	settings.YouTubeQuality = 1440
@@ -365,7 +365,7 @@ func contractFixtures() map[string]any {
 		"commentPage": CommentPage{
 			Items: []Comment{
 				{
-					ID: "c1", Author: "观众", Text: "不错", TimeText: "刚刚", Location: "广东", ReplyTo: "作者",
+					ID: "c1", Author: "观众", Text: "不错", TimeText: "刚刚", Location: "广东", ReplyTo: "作者", ReplyToReplyID: "c0",
 					LikeCount: 3, Liked: true, ReplyCount: 1, Pinned: true, Level: 6, VIP: true, IsAuthor: true, Translatable: true,
 					Images: []string{"https://example.com/comment.jpg"},
 					Segments: []CommentSegment{
@@ -373,7 +373,7 @@ func contractFixtures() map[string]any {
 						{Kind: "emote", Text: "[doge]", URL: "https://example.com/doge.png", Size: 2},
 					},
 					Replies: []CommentReply{{
-						ID: "r1", Author: "作者", Avatar: "https://example.com/avatar.jpg", ReplyTo: "观众",
+						ID: "r1", Author: "作者", Avatar: "https://example.com/avatar.jpg", ReplyTo: "观众", ReplyToReplyID: "c1",
 						Text: "谢谢", TimeText: "刚刚", Location: "浙江", LikeCount: 2,
 						Images:   []string{"https://example.com/reply.jpg"},
 						Segments: []CommentSegment{{Kind: "mention", Text: "@观众"}, {Kind: "text", Text: " 谢谢"}},
@@ -508,6 +508,7 @@ func contractFixtures() map[string]any {
 			"lives":         []tvboxLiveView{},
 			"activeSubId":   "sub-1",
 			"tmdbKey":       "",
+			"depots":        []tvboxSubView{{ID: "https://example.com/a.json", Name: "一号仓", URL: "https://example.com/a.json", Active: true}},
 			"sites":         []tvboxSiteView{{Key: "csp_Douban", Name: "豆瓣", Type: "3", Searchable: true, Active: true}},
 			"skippedType3":  []string{},
 			"localType3":    []string{"本机站"},

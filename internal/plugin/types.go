@@ -59,6 +59,9 @@ const (
 	// CapAudio declares the plugin's works are listened to (radio, podcasts,
 	// music): the desktop shows its library and history as audio.
 	CapAudio = "audio"
+	// CapTranscript declares the plugin serves official timed transcripts
+	// (transcript hook) for an episode or work.
+	CapTranscript = "transcript"
 	// CapComic declares the plugin serves image-page manga/comic chapters
 	// (comicChapter/saveComicProgress hooks or ComicReader).
 	CapComic = "comic"
@@ -93,6 +96,9 @@ type NetworkPolicy struct {
 	// sets: Cloudflare ties cf_clearance to the user agent that earned it.
 	// Streams and covers, which the app loads itself, keep their own.
 	UserAgent string `json:"userAgent,omitempty"`
+	// ForbidsRegions says the site answers 403 to some countries, so a 403
+	// through one route goes on to the next (pluginNetHost.routes).
+	ForbidsRegions bool `json:"forbidsRegions,omitempty"`
 }
 
 // UnmarshalJSON refuses a userAgent that is not printable ASCII, which could
@@ -753,6 +759,15 @@ type EpisodeItem struct {
 	PositionSec     float64 `json:"position_sec,omitempty"`
 	ProgressPercent float64 `json:"progress_percent,omitempty"`
 	Watched         bool    `json:"watched,omitempty"`
+	// Locked marks an episode that is listed and counted but cannot be played,
+	// as one not out yet (#1830); Note may say why.
+	Locked bool   `json:"locked,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+// FirstPlayable is the first of eps not Locked, or 0 for none.
+func FirstPlayable(eps []EpisodeItem) int {
+	return max(0, slices.IndexFunc(eps, func(ep EpisodeItem) bool { return !ep.Locked }))
 }
 
 type EpisodePage struct {
@@ -761,6 +776,25 @@ type EpisodePage struct {
 	Limit      int           `json:"limit"`
 	TotalCount int           `json:"total_count"`
 	HasMore    bool          `json:"has_more"`
+}
+
+// TranscriptSegment is one timed passage of an official episode transcript.
+type TranscriptSegment struct {
+	StartMs int64  `json:"start_ms"`
+	EndMs   int64  `json:"end_ms,omitempty"`
+	Text    string `json:"text"`
+}
+
+// Transcript is a work's timed transcript plus its source attribution.
+type Transcript struct {
+	Segments          []TranscriptSegment `json:"segments"`
+	VendorDeclaration string              `json:"vendor,omitempty"`
+}
+
+// Transcriber is optionally implemented by runtimes whose manifest declares
+// CapTranscript and exports a transcript(episodeToken) hook.
+type Transcriber interface {
+	Transcript(ctx context.Context, episodeToken string) (Transcript, error)
 }
 
 type SubtitleTrack struct {

@@ -2813,7 +2813,7 @@ func TestPipProgressAndSteps(t *testing.T) {
 	a := withRoots(&app{pages: []*page{p}})
 	a.setPip(true)
 	pt := newPipTester(a, 480, 270)
-	pt.Move(240, 100)
+	pt.Move(240, 200)
 	pt.Frame()
 	r, ok := pt.Find("进度")
 	if !ok {
