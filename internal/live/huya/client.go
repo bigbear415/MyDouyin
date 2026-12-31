@@ -226,6 +226,7 @@ type mobileRoomData struct {
 		Nick         string     `json:"nick"`
 		GameFullName string     `json:"gameFullName"`
 		Screenshot   string     `json:"screenshot"`
+		StartTime    flexString `json:"startTime"`
 	} `json:"liveData"`
 	Stream struct {
 		BaseSteamInfoList []huyaStreamInfo `json:"baseSteamInfoList"`
@@ -319,10 +320,12 @@ func (p *Provider) CheckStatus(ctx context.Context, roomID string) (live.RoomSta
 		}, nil
 	}
 
+	started, _ := strconv.ParseInt(string(d.LiveData.StartTime), 10, 64)
 	return live.RoomStatus{
 		Platform:   live.PlatformHuya,
 		RoomID:     cleanID,
 		RealRoomID: numericRID,
+		StartedAt:  live.StartUnix(started),
 		Title:      strings.TrimSpace(d.LiveData.Introduction),
 		Anchor:     strings.TrimSpace(firstNonEmpty(d.ProfileInfo.Nick, d.LiveData.Nick)),
 		Category:   strings.TrimSpace(d.LiveData.GameFullName),

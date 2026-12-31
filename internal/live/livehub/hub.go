@@ -19,6 +19,7 @@ import (
 	"douyin/internal/live/douyu"
 	"douyin/internal/live/huya"
 	"douyin/internal/live/kick"
+	"douyin/internal/live/pandatv"
 	"douyin/internal/live/soop"
 	"douyin/internal/live/twitch"
 )
@@ -45,6 +46,7 @@ type Config struct {
 	// OverseasHTTPClient reaches the overseas platforms (live.Overseas)
 	// through the overseas proxy; nil uses HTTPClient.
 	OverseasHTTPClient    *http.Client
+	PandaTVAutoProxy      func(string) bool
 	FollowsPath           string
 	HuyaCookies           func() string
 	DouyuCookies          func() string
@@ -67,6 +69,7 @@ type Hub struct {
 	twitch       *twitch.Client
 	kick         *kick.Client
 	soop         *soop.Client
+	pandatv      *pandatv.Client
 	bili         bili.Service
 	dy           *dy.Client
 	douyinWSSign DouyinWSSigner
@@ -112,6 +115,7 @@ func New(cfg Config) (*Hub, error) {
 		twitch:       twitch.NewClient(overseas),
 		kick:         kick.NewClient(overseas),
 		soop:         soop.NewClient(overseas),
+		pandatv:      pandatv.NewClient(overseas),
 		bili:         cfg.Bili,
 		dy:           cfg.Douyin,
 		douyinWSSign: cfg.DouyinWSSign,
@@ -122,14 +126,16 @@ func New(cfg Config) (*Hub, error) {
 	}
 	h.twitch.AuthToken = cfg.TwitchToken
 	h.soop.Cookies = cfg.SOOPCookies
+	h.pandatv.AutoProxy = cfg.PandaTVAutoProxy
 	h.providers = map[live.Platform]live.Provider{
-		live.PlatformHuya:   hyProv,
-		live.PlatformDouyu:  &douyuProvider{c: dyuCli},
-		live.PlatformBili:   &biliProvider{h: h},
-		live.PlatformDouyin: &douyinProvider{h: h},
-		live.PlatformTwitch: h.twitch,
-		live.PlatformKick:   h.kick,
-		live.PlatformSOOP:   h.soop,
+		live.PlatformHuya:    hyProv,
+		live.PlatformDouyu:   &douyuProvider{c: dyuCli},
+		live.PlatformBili:    &biliProvider{h: h},
+		live.PlatformDouyin:  &douyinProvider{h: h},
+		live.PlatformTwitch:  h.twitch,
+		live.PlatformKick:    h.kick,
+		live.PlatformSOOP:    h.soop,
+		live.PlatformPandaTV: h.pandatv,
 	}
 	for _, p := range cfg.DesktopProviders {
 		if p != nil && live.IsDesktopOnly(p.Platform()) {
@@ -161,6 +167,10 @@ func (h *Hub) Kick() *kick.Client {
 
 func (h *Hub) SOOP() *soop.Client {
 	return h.soop
+}
+
+func (h *Hub) PandaTV() *pandatv.Client {
+	return h.pandatv
 }
 
 func (h *Hub) Provider(p live.Platform) (live.Provider, bool) {
@@ -318,7 +328,8 @@ func (h *Hub) ConnectDanmaku(ctx context.Context, platform live.Platform, roomID
 }
 
 // CanSendDanmaku reports whether SendDanmaku can post to platform's rooms now:
-// Bilibili, Douyin, Huya and Douyu while signed in. Twitch, Kick and SOOP only receive.
+// Bilibili, Douyin, Huya and Douyu while signed in. Twitch, Kick and SOOP only receive,
+// and PandaTV has no chat here.
 func (h *Hub) CanSendDanmaku(platform live.Platform) bool {
 	switch platform {
 	case live.PlatformBili:
@@ -453,6 +464,7 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 								Cover:      info.Cover,
 								Avatar:     faces[info.UID],
 								State:      mapBiliLiveState(info.LiveStatus),
+								StartedAt:  live.StartClock(info.LiveTime, 8),
 								CheckedAt:  now,
 							}
 							continue
@@ -554,6 +566,7 @@ func (p *douyuProvider) CheckStatus(ctx context.Context, roomID string) (live.Ro
 		Cover:      st.Cover,
 		Avatar:     st.Avatar,
 		State:      mapStateString(st.State),
+		StartedAt:  st.StartedAt,
 		CheckedAt:  st.CheckedAt,
 	}, nil
 }
@@ -670,6 +683,7 @@ func (p *biliProvider) CheckStatus(ctx context.Context, roomID string) (live.Roo
 		Cover:      rm.Cover,
 		Avatar:     rm.Face,
 		State:      mapBiliLiveState(rm.LiveStatus),
+		StartedAt:  live.StartClock(rm.LiveTime, 8),
 		CheckedAt:  time.Now(),
 	}, nil
 }
@@ -936,8 +950,21 @@ func (p *douyinProvider) CheckStatus(ctx context.Context, roomID string) (live.R
 		Cover:      v.Cover,
 		Avatar:     v.Avatar,
 		State:      live.StateLive,
+		StartedAt:  douyinStartedAt(realID),
 		CheckedAt:  time.Now(),
 	}, nil
+}
+
+// douyinStartedAt is when a Douyin broadcast began. The web API leaves its
+// create_time 0, but each broadcast is a room of its own, whose ID holds the
+// second it was made in its upper half: 7 to 73 s before the create_time the
+// share page gives, on ten rooms on air (2026-12-31).
+func douyinStartedAt(roomID string) time.Time {
+	id, _ := strconv.ParseInt(roomID, 10, 64)
+	if sec := id >> 32; sec > 1_400_000_000 { // not a web_rid, nor a made-up ID
+		return time.Unix(sec, 0)
+	}
+	return time.Time{}
 }
 
 func (p *douyinProvider) ResolveStream(ctx context.Context, req live.StreamRequest) (live.StreamPlan, error) {

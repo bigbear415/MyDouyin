@@ -1,7 +1,8 @@
 // The library of a server: a scan of its folders, and the films and series
 // their file names tell of.
 
-import { DavError, Entry, listDir, parseJSON, Server } from "./api.ts";
+import { parseJSON } from "mydouyin:kit/text";
+import { DavError, Entry, listDir, Server } from "./api.ts";
 
 declare const host: {
   kvGet(key: string): string | undefined;

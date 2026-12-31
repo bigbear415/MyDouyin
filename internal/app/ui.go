@@ -510,7 +510,7 @@ func (a *app) view(c *ui.Context) {
 		if a.mode.isPlugin() {
 			a.mainVideo.off = !a.pluginPlaying() || a.settingsOpen || a.upd.dialogOpen || a.pluginModalOpen() || a.picViewer.open
 		} else {
-			a.mainVideo.off = giftOpen || a.group.open || a.cmShare != nil || a.picViewer.open || a.dyPreview.open || a.upd.dialogOpen || a.loginOpen && a.login.verify && a.web.v != nil
+			a.mainVideo.off = giftOpen || a.group.open || a.cmShare != nil || a.picViewer.open || a.dyPreview.open || a.upd.dialogOpen || a.loginOpen && a.login.verify && a.dyWeb().v != nil
 		}
 	}
 	if a.fq != nil && a.fq.reader.autoRead.active && a.mode != modeFanqie && !a.fqBeside() && !a.fqHosted() {
@@ -790,9 +790,15 @@ func (a *app) view(c *ui.Context) {
 		if chat := a.liveChat; chat != nil && chat.view != nil {
 			ui.WebView(c.Key("live-web"), chat.view).Absolute().Top(0).Left(0).Size(4, 4).ZIndex(-3)
 		}
-		if a.web.v != nil && a.web.layout && !a.loginOpen { // the login lays it out itself
-			// Laid out for a script, under the app: the rows paint over it.
-			ui.WebView(c.Key("bg-web"), a.web.v).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-2)
+		if w := a.dyWeb(); w.a == a && w.v != nil && !a.loginOpen { // the login lays it out itself
+			if w.layout {
+				// Laid out for a script, under the app: the rows paint over it.
+				ui.WebView(c.Key("bg-web"), w.v).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-2)
+			} else {
+				// Keep a real desktop viewport even while hidden so Douyin's bdms
+				// never signs requests with innerWidth=0 / innerHeight=0.
+				ui.WebView(c.Key("bg-web"), w.v).Absolute().Top(0).Left(0).Size(1280, 800).Opacity(0).ZIndex(-3)
+			}
 		}
 		if a.ttWeb.v != nil && a.ttWeb.layout {
 			title := a.ttWeb.title
@@ -997,6 +1003,7 @@ func (a *app) view(c *ui.Context) {
 	a.dyPreviewDialog(c)
 	a.downloadsDialog(c) // 抖音, TikTok and 红果's (#315)
 	a.episodePickDialog(c)
+	a.keepLastAccount()
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)
 		a.commentShareDialog(c)
@@ -1342,7 +1349,7 @@ func (a *app) topLeftMax(c *ui.Context) float32 {
 		r = w - 330
 	}
 	minSearch := min(float32(searchMinW), max(180, r-brandBarLeft()-210))
-	return max(80, r-2*topGap-minSearch-brandBarLeft())
+	return max(136, r-2*topGap-minSearch-brandBarLeft()) // the logo and two buttons at least, which do not shrink
 }
 
 // measured keeps v, a size laid out last frame that the next one lays out
@@ -1362,13 +1369,14 @@ func measuredServices(sv ui.Services, at *float32, v float32) {
 // search field.
 func (a *app) topLeft(c *ui.Context, key string, children func()) {
 	g := ui.Row(c.Key(key)).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).MaxWidth(a.topLeftMax(c))
+	x, _ := a.browserChromeInset(c) // the bar's own left, which tabs down the side move in (#1879)
 	if b := g.Bounds(); b.W > 0 {
-		measured(c, &a.topLeftEnd, b.X+b.W)
+		measured(c, &a.topLeftEnd, b.X+b.W-x)
 	}
 	sv := c.Services()
 	g.Draw(func(_ *ui.Painter, r ui.Rect) {
 		if r.W > 0 {
-			measuredServices(sv, &a.topLeftEnd, r.X+r.W)
+			measuredServices(sv, &a.topLeftEnd, r.X+r.W-x)
 		}
 	})
 	g.Children(children)

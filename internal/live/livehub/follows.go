@@ -2,6 +2,7 @@ package livehub
 
 import (
 	"context"
+	"log"
 	"sort"
 	"strconv"
 	"sync"
@@ -109,7 +110,29 @@ func (h *Hub) biliFollows(ctx context.Context) live.AccountFollows {
 			break
 		}
 	}
+	h.biliStarts(ctx, rooms)
 	return live.AccountFollows{Sync: live.FollowSynced, Rooms: rooms}
+}
+
+// biliStarts fills in when each room went on air, which the follow list leaves
+// out: one request for every 30 rooms. Failing, it leaves them unknown.
+func (h *Hub) biliStarts(ctx context.Context, rooms []live.RoomStatus) {
+	b, ok := h.bili.(BiliBatchChecker)
+	if !ok || len(rooms) == 0 {
+		return
+	}
+	ids := make([]int64, len(rooms))
+	for i, r := range rooms {
+		ids[i], _ = strconv.ParseInt(r.RoomID, 10, 64)
+	}
+	info, err := b.LiveRoomStatusesBatch(ctx, ids)
+	if err != nil {
+		log.Printf("livehub: Bilibili start times: %v", err)
+		return
+	}
+	for i, id := range ids {
+		rooms[i].StartedAt = live.StartClock(info[id].LiveTime, 8)
+	}
 }
 
 func (h *Hub) douyinFollows(ctx context.Context) live.AccountFollows {
@@ -132,6 +155,7 @@ func (h *Hub) douyinFollows(ctx context.Context) live.AccountFollows {
 			Cover:      v.Cover,
 			Avatar:     v.Avatar,
 			State:      live.StateLive,
+			StartedAt:  douyinStartedAt(v.Live.RoomID),
 			CheckedAt:  now,
 		})
 	}
