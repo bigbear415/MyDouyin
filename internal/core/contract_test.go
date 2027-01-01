@@ -50,6 +50,7 @@ func contractFixtures() map[string]any {
 	settings.DanmakuBlock = []string{"剧透"}
 	settings.DanmakuBehindHeader, settings.ShowAINotice = true, true
 	settings.AutoNextShuffle, settings.DouyinPauseAtEnd, settings.DouyinCompactRail = true, true, true
+	settings.DouyinLoopSingle = true
 	settings.PreferredQuality = "1080P"
 	settings.BiliAudioQuality = "flac"
 	settings.YouTubeQuality = 1440
@@ -303,6 +304,9 @@ func contractFixtures() map[string]any {
 			AspectRatio:       1.7777,
 			StreamURL:         "http://127.0.0.1:43211/s/xxxx/stream.m3u8",
 			StreamType:        "hls",
+			WebURL:            "https://live.bilibili.com/21678026",
+			StreamHost:        "cn-jsyz-ct-03-90.bilivideo.com",
+			StreamProtocol:    "flv",
 			Headers:           map[string]string{},
 			AudioURL:          "",
 			VolumeGain:        0.75,

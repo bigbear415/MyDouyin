@@ -323,6 +323,7 @@ type SeasonEpisode struct {
 	Title    string
 	Cover    string
 	Duration time.Duration
+	PubDate  time.Time // zero when B站 does not say
 }
 
 // Season represents a Bilibili UGC collection (ugc_season).
@@ -675,6 +676,7 @@ type LiveFormat struct {
 // LivePlayback holds resolved HLS/stream URLs for a live room.
 type LivePlayback struct {
 	RoomID          int64
+	UID             int64
 	Title           string
 	UName           string
 	Face            string

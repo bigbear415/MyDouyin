@@ -2,6 +2,7 @@ package livehub
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -52,6 +53,7 @@ type Config struct {
 	DouyuCookies          func() string
 	TwitchToken           func() string
 	SOOPCookies           func() string
+	PandaTVCookies        func() string
 	DouyuCookiesUpdated   func([]*http.Cookie)
 	DouyuCookiesUpdatedAt func() time.Time
 	Bili                  bili.Service
@@ -127,6 +129,7 @@ func New(cfg Config) (*Hub, error) {
 	h.twitch.AuthToken = cfg.TwitchToken
 	h.soop.Cookies = cfg.SOOPCookies
 	h.pandatv.AutoProxy = cfg.PandaTVAutoProxy
+	h.pandatv.Cookies = cfg.PandaTVCookies
 	h.providers = map[live.Platform]live.Provider{
 		live.PlatformHuya:    hyProv,
 		live.PlatformDouyu:   &douyuProvider{c: dyuCli},
@@ -220,6 +223,20 @@ func OverseasLogin(p live.Platform, cookies []dy.Cookie) ([]dy.Cookie, string) {
 			if ck.Name == "auth-token" && (domain == "" || domain == "twitch.tv" || domain == "www.twitch.tv") {
 				return []dy.Cookie{ck}, ck.Value
 			}
+		case live.PlatformPandaTV:
+			if domain != "" && domain != "pandalive.co.kr" && domain != "api.pandalive.co.kr" && domain != "www.pandalive.co.kr" {
+				continue
+			}
+			// login_info sets sessKey and a companion cookie with a 64-hex name.
+			if ck.Name == "sessKey" {
+				authenticated = true
+			} else if len(ck.Name) != 64 {
+				continue
+			} else if _, err := hex.DecodeString(ck.Name); err != nil {
+				continue
+			}
+			tickets = append(tickets, ck)
+			pairs = append(pairs, ck.Name+"="+ck.Value)
 		case live.PlatformSOOP:
 			if domain != "" && domain != "sooplive.com" && domain != "api-live.sooplive.com" {
 				continue
@@ -704,9 +721,13 @@ func (p *biliProvider) ResolveStream(ctx context.Context, req live.StreamRequest
 	} else if !req.AutoHighest {
 		qn = 400
 	}
-	pb, err := p.h.bili.LivePlayURL(ctx, rid, qn)
+	pb, err := bili.PlayLiveRoom(ctx, p.h.bili, rid, qn)
 	if err != nil {
 		return live.StreamPlan{}, err
+	}
+	var anchorID string
+	if pb.UID > 0 {
+		anchorID = strconv.FormatInt(pb.UID, 10)
 	}
 	state := mapBiliLiveState(pb.LiveStatus)
 	realStr := strconv.FormatInt(pb.RoomID, 10)
@@ -722,6 +743,8 @@ func (p *biliProvider) ResolveStream(ctx context.Context, req live.StreamRequest
 			RealRoomID: realStr,
 			Title:      pb.Title,
 			Anchor:     pb.UName,
+			AnchorID:   anchorID,
+			Avatar:     pb.Face,
 			Category:   pb.AreaName,
 			State:      state,
 			Referer:    referer,
@@ -786,6 +809,8 @@ func (p *biliProvider) ResolveStream(ctx context.Context, req live.StreamRequest
 		RealRoomID: realStr,
 		Title:      pb.Title,
 		Anchor:     pb.UName,
+		AnchorID:   anchorID,
+		Avatar:     pb.Face,
 		Category:   pb.AreaName,
 		State:      live.StateLive,
 		FlvURL:     flvURL,

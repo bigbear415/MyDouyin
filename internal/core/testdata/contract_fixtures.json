@@ -193,6 +193,18 @@
           "acf_auth",
           "wan_auth37wan"
         ]
+      },
+      {
+        "title": "PandaTV 网页登录",
+        "url": "https://www.pandalive.co.kr/",
+        "domains": [
+          "pandalive.co.kr"
+        ],
+        "sessionCookies": [
+          "sessKey"
+        ],
+        "visitorSession": true,
+        "proxied": true
       }
     ],
     "renren": [
@@ -1302,6 +1314,9 @@
     "aspectRatio": 1.7777,
     "streamUrl": "http://127.0.0.1:43211/s/xxxx/stream.m3u8",
     "streamType": "hls",
+    "webUrl": "https://live.bilibili.com/21678026",
+    "streamHost": "cn-jsyz-ct-03-90.bilivideo.com",
+    "streamProtocol": "flv",
     "headers": {},
     "audioUrl": "",
     "volumeGain": 0.75,
@@ -1863,6 +1878,7 @@
     "danmakuBehindHeader": true,
     "autoNextShuffle": true,
     "douyinPauseAtEnd": true,
+    "douyinLoopSingle": true,
     "douyinCompactRail": true,
     "showAINotice": true,
     "backgroundPlayback": true,

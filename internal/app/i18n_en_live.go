@@ -359,7 +359,7 @@ var enTextLive = map[string]string{
 	"暂不支持 PandaTV 弹幕":                 "PandaTV chat isn't supported yet",
 	"没有找到这个 PandaTV 主播":               "No such PandaTV streamer",
 	"PandaTV 限制了当前网络出口的 IP，无法播放":      "PandaTV blocks the IP address of your current network exit, so this can't play",
-	"该直播间需要登录 PandaTV 或完成成人认证，暂不支持播放": "This room needs a PandaTV sign-in or age verification, which isn't supported yet",
+	"该直播间需要登录 PandaTV 或完成成人认证": "This room requires PandaTV sign-in or age verification",
 	"该直播间设有密码，暂不支持播放":                 "This room has a password, which isn't supported yet",
 	"该直播间仅限粉丝或付费观众，暂不支持播放":            "This room is for fans or paying viewers only, which isn't supported yet",
 	"PandaTV 要求人机验证，请稍后再试":            "PandaTV wants a captcha. Try again later",
