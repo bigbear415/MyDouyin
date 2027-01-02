@@ -8,6 +8,7 @@ Go desktop + Android TV client (`internal/core`, `tv/android`).
 - **Before merging / when touching shared `internal/app` code**: run `go test -short . ./internal/...`.
 - **Android (`tv/android`)**: only run when Android files changed; prefer targeted `./gradlew :app:testDebugUnitTest --tests '*TargetTest*'` and avoid `--stop` so the Gradle daemon stays warm (local default `testParallelForks` is `2`; override with `-PtestParallelForks=N` if needed).
 - **iOS**: only run when iOS files changed; prefer `-only-testing` for targeted checks.
+- **Low-Memory Mobile Simulators / Emulators**: keep iOS simulators slimmed via `simslim` (`simslim on <UDID> --no-boot`); for quick Android TV APK checks without a VM use `apksim --device tv <apk>` (~124 MB, ensure `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools` for ANGLE GLES); for full Android AVDs use `avdslim launch <avd> --ram=1536` (do not pass `-port` after `--`).
 
 ## Mode & Plugin Icon Spec (No Square White Corners)
 

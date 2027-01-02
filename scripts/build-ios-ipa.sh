@@ -3,12 +3,13 @@
 # SideStore, AltStore, or Sideloadly.
 #
 # Usage:
-#   ./scripts/build-ios-ipa.sh [--version <ver>] [--skip-core] [--out <dir>] [--release-dir <dir>]
+#   ./scripts/build-ios-ipa.sh [--version <ver>] [--skip-core] [--clean] [--out <dir>] [--release-dir <dir>]
 #
 # Options:
 #   --version <ver>     Override MARKETING_VERSION / output version
 #                       (default: mobile-version.txt, fallback ios/project.yml)
 #   --skip-core         Reuse existing ios/Frameworks/MyDouyinCore.xcframework
+#   --clean             Wipe persistent DerivedData before xcodebuild
 #   --out <dir>         Directory to write mydouyin-ios-<ver>-unsigned.ipa
 #                       (default: build.noindex/ios-ipa)
 #   --release-dir <dir> Also copy .ipa into <dir>/ios/ and update <dir>/SHA256SUMS
@@ -20,13 +21,14 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 VERSION=""
 SKIP_CORE=0
+CLEAN=0
 OUT="$ROOT/build.noindex/ios-ipa"
 RELEASE_DIR=""
 
 die() { printf 'build-ios-ipa: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,15p' "$0"
+  sed -n '2,16p' "$0"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -35,6 +37,8 @@ while [[ $# -gt 0 ]]; do
       usage; exit 0 ;;
     --skip-core)
       SKIP_CORE=1 ;;
+    --clean)
+      CLEAN=1 ;;
     --version)
       [[ $# -ge 2 ]] || die "missing value for --version"
       VERSION=$2; shift ;;
@@ -95,7 +99,12 @@ xcf="$ROOT/ios/Frameworks/MyDouyinCore.xcframework"
 work=$(mktemp -d "${TMPDIR:-/tmp}/mydouyin-ios-ipa.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-derived="$work/DerivedData"
+derived="${IOS_IPA_DERIVED_DATA:-$ROOT/build.noindex/ios-ipa-derived}"
+if [[ $CLEAN -eq 1 ]]; then
+  rm -rf "$derived"
+fi
+mkdir -p "$derived"
+rm -rf "$derived/Build/Products/Release-iphoneos/MyDouyin.app"
 echo "==> Building MyDouyin.app (iphoneos Release, version $VERSION)"
 xcodebuild \
   -project "$ROOT/ios/MyDouyin.xcodeproj" \

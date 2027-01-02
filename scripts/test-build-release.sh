@@ -999,4 +999,24 @@ assert pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").strip() == "win-amd
 assert pathlib.Path(sys.argv[3]).read_text(encoding="utf-8").strip() == "win-arm64-signed"
 PY
 
+# 15. --skip-index skips publish-release-index.sh on both release-desktop.sh and release-mobile.sh.
+idx_log="$tmp/idx.log"
+cat >"$mob_repo/scripts/publish-release-index.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'INDEX_CALLED\n' >>"$MOCK_IDX_LOG"
+EOF
+chmod +x "$mob_repo/scripts/publish-release-index.sh"
+: >"$idx_log"
+PATH="$mob_gh_bin:$fake_bin:$PATH" MYDOUYIN_REPO="$mob_repo" \
+  MOCK_PUB_LOG="$mob_log" MOCK_CAPTURE_DIR="$mob_capture" MOCK_IDX_LOG="$idx_log" \
+  EXISTING_SHA256SUMS_FILE="$mob_existing_sums" \
+  "$script_dir/release-mobile.sh" --skip-index --no-prune --jobs 4 >/dev/null
+[[ ! -s "$idx_log" ]] || { echo "release-mobile --skip-index should not invoke publish-release-index.sh" >&2; exit 1; }
+
+desk_idx_out="$("$script_dir/release-desktop.sh" --dry-run --skip-index --release-dir "$desk_sp_rel")"
+if [[ "$desk_idx_out" == *"sign and publish the release index"* ]]; then
+  echo "release-desktop --skip-index should skip index publishing" >&2
+  exit 1
+fi
+
 echo "PASS: test-build-release.sh"

@@ -18,6 +18,7 @@
 #   --r2-only             Upload to Cloudflare R2 only
 #   --github-only         Upload to GitHub Releases only
 #   --no-prune            Skip R2 mobile pruning after upload
+#   --skip-index          Skip signing/publishing docs/mydouyin/release-index.json
 #   --close-issues        Close fixed-in-main mobile issues via scripts/ops/close-fixed.sh
 #   --out <dir>           Output directory for staged mobile release artifacts (kept on exit)
 #   --jobs <N>            Max concurrent R2 uploads per phase (default: R2_JOBS or 8)
@@ -40,13 +41,14 @@ no_upload=0
 r2_only=0
 github_only=0
 no_prune=0
+skip_index=0
 close_issues=0
 out_dir=""
 
 die() { printf 'release-mobile: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,25p' "$0"
+  sed -n '2,26p' "$0"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -68,6 +70,7 @@ while [[ $# -gt 0 ]]; do
     --r2-only) r2_only=1 ;;
     --github-only) github_only=1 ;;
     --no-prune) no_prune=1 ;;
+    --skip-index) skip_index=1 ;;
     --close-issues) close_issues=1 ;;
     --out)
       [[ $# -ge 2 ]] || die "missing value for --out"
@@ -515,19 +518,41 @@ PY
 
   local gh_assets=("$manifest_path" "$sums_path" "${asset_files[@]}")
   [[ -f $sidestore_source_path ]] && gh_assets+=("$sidestore_source_path")
-  publish_github_tag "$tag" "MyDouyin Mobile v${version}" "$notes_file" "${gh_assets[@]}"
-  publish_github_tag "$rolling_tag" "MyDouyin Mobile Latest (v${version})" "$rolling_notes_file" "${gh_assets[@]}"
+  if [[ $dry_run -eq 1 ]]; then
+    publish_github_tag "$tag" "MyDouyin Mobile v${version}" "$notes_file" "${gh_assets[@]}"
+    publish_github_tag "$rolling_tag" "MyDouyin Mobile Latest (v${version})" "$rolling_notes_file" "${gh_assets[@]}"
+  else
+    local pid_tag pid_rolling rc=0
+    publish_github_tag "$tag" "MyDouyin Mobile v${version}" "$notes_file" "${gh_assets[@]}" &
+    pid_tag=$!
+    publish_github_tag "$rolling_tag" "MyDouyin Mobile Latest (v${version})" "$rolling_notes_file" "${gh_assets[@]}" &
+    pid_rolling=$!
+    wait "$pid_tag" || rc=1
+    wait "$pid_rolling" || rc=1
+    [[ $rc -eq 0 ]] || return "$rc"
+  fi
 }
 
-if [[ $github_only -eq 0 ]]; then
-  publish_r2
-fi
-if [[ $r2_only -eq 0 ]]; then
-  publish_github
+if [[ $github_only -eq 0 && $r2_only -eq 0 && $dry_run -eq 0 ]]; then
+  pub_rc=0
+  publish_r2 &
+  pid_r2=$!
+  publish_github &
+  pid_gh=$!
+  wait "$pid_r2" || pub_rc=1
+  wait "$pid_gh" || pub_rc=1
+  [[ $pub_rc -eq 0 ]] || exit "$pub_rc"
+else
+  if [[ $github_only -eq 0 ]]; then
+    publish_r2
+  fi
+  if [[ $r2_only -eq 0 ]]; then
+    publish_github
+  fi
 fi
 
 # Last: the index lists the manifests uploaded above.
-if [[ $r2_only -eq 0 ]]; then
+if [[ $r2_only -eq 0 && $skip_index -eq 0 ]]; then
   if [[ $dry_run -eq 1 ]]; then
     printf '[dry-run] sign and publish the release index\n'
   else

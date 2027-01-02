@@ -101,9 +101,10 @@ if [[ $SKIP_CORE -eq 0 ]]; then
 	fi
 	echo "==> sound decoders (scripts/build-android-tv-audio.sh)"
 	if [[ $API22 -eq 1 ]]; then
-		ANDROID_API=21 "$ROOT/scripts/build-android-tv-audio.sh" --no-copy
+		audio_api21_out="$ROOT/build.noindex/android-tv-audio-api21"
+		ANDROID_API=21 "$ROOT/scripts/build-android-tv-audio.sh" --no-copy --out "$audio_api21_out"
 		for abi in arm64-v8a armeabi-v7a x86_64; do
-			cp "$ROOT/build.noindex/android-tv-audio/$abi/libmydouyin_audio.so" "$core_libs/$abi/"
+			cp "$audio_api21_out/$abi/libmydouyin_audio.so" "$core_libs/$abi/"
 		done
 	else
 		"$ROOT/scripts/build-android-tv-audio.sh"

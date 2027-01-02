@@ -596,6 +596,34 @@ assert_not_contains "close-fixed mobile: skips non-fixed #106" "$MOBILE_CLOSE_OU
 assert_not_contains "close-fixed mobile: does not auto-close dual-track #107" "$MOBILE_CLOSE_OUT" "close #107:"
 assert_contains "close-fixed mobile: notes dual-track #107" "$MOBILE_CLOSE_OUT" "skip #107"
 
+# 3b) Concurrent close-fixed.sh keeps per-issue comment-before-close order and sorted output.
+FAKE_GH_BIN="$TMP_DIR/fake-gh-bin"
+FAKE_GH_LOG="$TMP_DIR/fake-gh.log"
+mkdir -p "$FAKE_GH_BIN"
+cat >"$FAKE_GH_BIN/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+sleep 0.1
+printf '%s %s\n' "$2" "$3" >>"$FAKE_GH_LOG"
+EOF
+chmod +x "$FAKE_GH_BIN/gh"
+: >"$FAKE_GH_LOG"
+LIVE_CLOSE_OUT="$(PATH="$FAKE_GH_BIN:$PATH" FAKE_GH_LOG="$FAKE_GH_LOG" "$CLOSE_FIXED" mobile 0.4.0 --repo margbug01/MyDouyin --jobs 3 --input "$FIXED_ISSUES")"
+assert_contains "close-fixed parallel: closes #103" "$LIVE_CLOSE_OUT" "closed #103:"
+assert_contains "close-fixed parallel: closes #108" "$LIVE_CLOSE_OUT" "closed #108:"
+python3 - "$FAKE_GH_LOG" "$LIVE_CLOSE_OUT" <<'PY'
+import sys
+events = [tuple(line.split()) for line in open(sys.argv[1], encoding="utf-8").read().splitlines()]
+closed_lines = [line for line in sys.argv[2].splitlines() if line.startswith("closed #")]
+nums = [int(line.split("#", 1)[1].split(":", 1)[0]) for line in closed_lines]
+assert nums == [103, 104, 105, 108], f"expected sorted closed output, got {nums}"
+for n in ("103", "104", "105", "108"):
+    idx_comment = events.index(("comment", n))
+    idx_close = events.index(("close", n))
+    assert idx_comment < idx_close, f"issue #{n} closed before comment: {events}"
+PY
+pass "close-fixed parallel: per-issue comment-before-close and deterministic output verified"
+
 echo ""
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"
 if [[ "$FAIL_COUNT" -ne 0 ]]; then
