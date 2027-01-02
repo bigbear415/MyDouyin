@@ -80,7 +80,7 @@ internal fun plainNotes(notes: String): String = notes.replace("**", "").replace
 
 /** 0.2.91 · 标准版 · arm64-v8a */
 fun appVersionLine(context: Context): String {
-    val variant = if (BuildConfig.APPLICATION_ID.endsWith(".legacy")) "API 22 兼容版" else "标准版"
+    val variant = if (BuildConfig.APPLICATION_ID.endsWith(".legacy")) "Android 5.0+ 兼容版" else "标准版"
     return listOfNotNull(BuildConfig.VERSION_NAME.substringBefore('-'), variant, runningAbi(context)).joinToString(" · ")
 }
 
@@ -643,9 +643,11 @@ object ApkInstall {
     }
 
     /** The system page that lets this app install packages; false when the box has none. */
-    fun openPermissionSettings(context: Context): Boolean {
+    fun openPermissionSettings(context: Context, directInstallFallback: Boolean = false): Boolean {
         val host = launchContext(context)
         return permissionSettingsIntents(context.packageName).any { intent ->
+            if (directInstallFallback && Build.VERSION.SDK_INT >= 26 &&
+                intent.action != Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES) return false
             runCatching { host.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         }
     }

@@ -175,7 +175,7 @@ final class SidebarCollapseTests: XCTestCase {
         XCTAssertGreaterThan(tabBar.alpha, 0.9)
         XCTAssertEqual(tabBar.overrideUserInterfaceStyle, .dark)
         XCTAssertEqual(tabBar.tintColor, .white)
-        XCTAssertEqual(tabBar.items?.compactMap(\.title), ["发现", "搜索", "片库", "设置"])
+        XCTAssertEqual(tabBar.items?.compactMap(\.title), ["发现", "搜索", "片库", "我的", "设置"])
 
         let tabBarFrame = tabBar.convert(tabBar.bounds, to: shell.view)
         let expectedFromBottom = shell.view.bounds.maxY - tabBarFrame.minY
@@ -215,14 +215,14 @@ final class SidebarCollapseTests: XCTestCase {
         XCTAssertFalse(tabBar.isHidden)
         XCTAssertGreaterThan(shell.compactTabBarClearance, 40)
 
-        swipeVC.setCleanScreen(true, showToast: false)
+        swipeVC.setCleanScreen(true)
         settle(shell)
 
         XCTAssertTrue(tabBar.isHidden || tabBar.alpha < 0.01, "clean screen hides the bottom tab bar")
         XCTAssertEqual(shell.compactTabBarClearance, 0, accuracy: 0.5)
         XCTAssertEqual(swipeVC.bottomOverlayInset, 0, accuracy: 0.5)
 
-        swipeVC.setCleanScreen(false, showToast: false)
+        swipeVC.setCleanScreen(false)
         settle(shell)
 
         XCTAssertFalse(tabBar.isHidden, "exiting clean screen restores the bottom tab bar")

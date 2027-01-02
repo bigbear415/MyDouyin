@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
@@ -110,15 +111,17 @@ func (a *app) biliSeasonOrderDialog(c *ui.Context, bp *biliPlayer) {
 	}
 }
 
-// biliSeasonOrderRow is the order of a 合集 out of order, over the side panel's
-// list of it: that opens at the video playing, its own head out of sight.
-func (a *app) biliSeasonOrderRow(c *ui.Context, bp *biliPlayer) {
-	if bp.season.source == nil {
-		return
+// biliSeasonHead stays over the side panel's list of a 合集, which opens at the
+// video playing, its own head out of sight: its order and 订阅合集 (#1972).
+func (a *app) biliSeasonHead(c *ui.Context, bp *biliPlayer) {
+	note := fmt.Sprintf("共 %d 个视频", len(bp.detail.Season.Episodes))
+	if bp.season.source != nil {
+		note = onOff(bp.season.byDate, "合集按发布时间排列", "合集按 B 站原序排列")
 	}
-	ui.Row(c.Key("bili-season-order-row")).Padding(8, 18, 6, 18).Gap(8).Shrink(0).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tl(onOff(bp.season.byDate, "合集按发布时间排列", "合集按 B 站原序排列"))).FontSize(12).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+	ui.Row(c.Key("bili-season-head")).Padding(8, 18, 6, 18).Gap(8).Shrink(0).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl(note)).FontSize(12).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		a.biliSeasonOrderPill(c, bp, pal)
+		a.biliSeasonSubPill(c, bp)
 	})
 }
 

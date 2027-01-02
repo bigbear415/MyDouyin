@@ -292,6 +292,7 @@ type biliPlayer struct {
 	partIdx   int
 	playlist  *biliPlaylist
 	season    biliSeasonOrder
+	seasonSub *biliSeasonSub // the 合集's in biliApp.seasonSubs, once asked for this video
 
 	// Optional Bangumi / PGC season state when playing PGC episodes.
 	pgc         *bili.PGCSeason
@@ -350,6 +351,7 @@ type biliPlayer struct {
 	volumeOpen     bool
 	dmSettingsOpen bool
 	subtitleOpen   bool
+	moreOpen       bool
 	chaptersOpen   bool
 	chaptersReveal bool
 	epsOpen        bool   // the bar's 选集 (biliEpisodesMenu)
@@ -396,6 +398,7 @@ type biliPlayer struct {
 	needLoginSubtitle bool
 	activeSubIdx      int
 	subCues           []bili.SubtitleCue
+	subSecond         *secondSub
 	subLoading        bool
 	subGen            int
 	chapters          []bili.Chapter
@@ -1124,7 +1127,7 @@ func (a *app) biliPlayPartFor(bp *biliPlayer, idx int) {
 	bp.subtitles = nil
 	bp.needLoginSubtitle = false
 	bp.activeSubIdx = -1
-	bp.subCues = nil
+	bp.subCues, bp.subSecond = nil, nil
 	bp.subGen++
 	bp.chapters = nil
 	bp.chaptersOpen = false
@@ -2173,7 +2176,23 @@ func (a *app) biliImmersiveWatch() bool {
 // floating top bar, left dock hidden, and right drawer kept clear below
 // topBarHeight / Windows caption buttons (#516, #530, #540, #564).
 func (a *app) biliImmersiveStage(bw *biliWindow) bool {
-	return bw == nil && !a.theater && a.biliPlaying() && a.biliImmersiveWatch() && !a.commentsBelow
+	return bw == nil && a.biliImmersivePage() && !a.biliKeepsTopBar()
+}
+
+// biliImmersivePage reports whether the main window plays in the immersive
+// layout, out of 网页全屏.
+func (a *app) biliImmersivePage() bool {
+	return !a.theater && a.biliPlaying() && a.biliImmersiveWatch() && !a.commentsBelow
+}
+
+// biliKeepsTopBar reports whether the main window's top bar, and the browser
+// tabs over it, stay above a video that would otherwise take their room: in
+// 网页全屏 and the immersive layout, with 播放时保留顶栏与标签页 on (#1957).
+// Full screen is the video's alone, and a window smaller than the regular
+// layout has no room for the bar.
+func (a *app) biliKeepsTopBar() bool {
+	return a.settingsSave.biliKeepTopBar && a.mode == modeBili && !a.fullScreen() && !a.wasSmall &&
+		(a.theater && (a.biliPlaying() || a.biliLivePlaying()) || a.biliImmersivePage())
 }
 
 // biliKeepsPanel reports whether opening or shutting the side panel is kept for
@@ -2428,10 +2447,10 @@ func biliOnlineText(c *ui.Context, bp *biliPlayer, size float32) {
 func biliCountWords(s string) string {
 	num, plus := strings.CutSuffix(s, "+")
 	n := bili.ParseCount(num)
-	if !uiEnglish.Load() || n == 0 {
+	if !latinUI() || n == 0 {
 		return s
 	}
-	return countEnglish(n) + onOff(plus, "+", "")
+	return compactCount(n) + onOff(plus, "+", "")
 }
 
 // biliDanmakuSendBar renders bilibili.com's iconic player footer bar glued
@@ -2588,8 +2607,8 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		}
 		bp.clearWas = clear
 		inlineDM := !attachFooter
-		pinned := bp.paused || bp.dragging || bp.errMsg != "" ||
-			bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.chaptersOpen || bp.epsOpen || bp.coinOpen || bp.favOpen ||
+		pinned := !clear && a.overlaysKept() || bp.paused || bp.dragging || bp.errMsg != "" ||
+			bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.moreOpen || bp.chaptersOpen || bp.epsOpen || bp.coinOpen || bp.favOpen ||
 			(inlineDM && (c.Focused(bp.dmInputBox) || bp.dmSending)) ||
 			overBar || overOverlay ||
 			bp.sponsor.menuOpen || bp.sponsor.hovered || bp.accel.menuOpen
@@ -2679,11 +2698,12 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 
 		// 网页全屏 draws no top bar: the stage's top edge moves the window,
 		// as the title strip over it does when it shows.
-		if theater && !full {
+		barKept := bw == nil && a.biliKeepsTopBar() // it moves the window, goes back and names the video
+		if theater && !full && !barKept {
 			ui.Box(c.Key("bili-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 		overlayHovered := false
-		if !clear && theater {
+		if !clear && theater && !barKept {
 			overlayHovered = a.biliStageTopOverlay(c, bp, alpha, wantControls)
 		}
 		bp.hud.overlayHovered = overlayHovered
@@ -2922,9 +2942,11 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 		biliBarSplit: onOff(inMain, float32(36), 0), biliBarPip: onOff(inMain && !bp.audioOnly, float32(36), 0), biliBarDownload: 36, biliBarStealth: onOff(inMain, float32(36), 0), biliBarExt: 36, biliBarSpeed: 49, biliBarSubtitle: 49, biliBarDanmakuSet: 34,
 		biliBarDanmakuInput: onOff(inlineDM, float32(biliDMInputMinW+4), 0),
 		biliBarClear:        73,
+		biliBarFolder:       onOff(a.hub != nil, float32(36), 0),
 		biliBarSponsor:      onOff(strings.TrimSpace(a.sponsor.server) != "", float32(49), 0),
 		biliBarAccel:        onOff(!bp.audioOnly && bp.pb.DASH != nil, float32(49), 0),
 		biliBarRotate:       onOff(canRotate, float32(rotationButtonSize+4), 0),
+		biliBarImmersive:    36,
 	}
 	epsFit := onOff(bp.drawerOpen, biliBarEpisodesSpare, biliBarEpisodes)
 	if bp.hasCollection() && !hides(biliBarIDEpisodes) {
@@ -2937,12 +2959,26 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 		}
 	}
 	show, dmInputW := biliBarFit(w-fit.width(), base, widths, inlineDM && !hides(biliBarIDDanmakuInput))
+	more := barMoreFits(w-fit.width(), base, show[:], widths[:], biliBarSpeed, biliBarDanmakuInput)
+	if more && show[biliBarDanmakuInput] { // 更多 comes before a longer field
+		room := w - fit.width() - base - barMoreNeed
+		for i, iw := range widths {
+			if show[i] {
+				room -= iw
+			}
+		}
+		dmInputW = min(biliDMInputMaxW, biliDMInputMinW+room)
+	}
+	rest := func(i int) bool { return more && widths[i] > 0 && !show[i] } // in 更多
 	show[biliBarEpisodes] = show[epsFit]
-	if !hasAudio || !show[biliBarAudio] || hides(biliBarIDAudio) {
+	if !show[biliBarAudio] && !(rest(biliBarAudio) && bp.moreOpen) || !hasAudio || hides(biliBarIDAudio) {
 		bp.audioOpen = false
 	}
-	if !show[biliBarEpisodes] || hides(biliBarIDEpisodes) {
+	if !show[biliBarEpisodes] && !(rest(biliBarEpisodes) && bp.moreOpen) || hides(biliBarIDEpisodes) {
 		bp.epsOpen = false
+	}
+	if rest(biliBarDanmakuInput) {
+		dmInputW = biliDMInputMaxW
 	}
 	col := ui.Column(c.Key("bili-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
@@ -2964,10 +3000,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			if bp.dragging {
 				shown = time.Duration(float64(dur) * float64(bp.dragAt))
 			}
-			for _, id := range order {
-				if i := biliBarCatalog.byID[id].root; hides(id) || i >= 0 && !show[i] {
-					continue
-				}
+			draw := func(id string) {
 				switch id {
 				case biliBarIDNav:
 					if hasMulti {
@@ -3020,6 +3053,8 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 							bp.chaptersOpen = false
 						}
 					}
+				case biliBarIDFolder:
+					a.barFolder(c, bp.hubItem(bp.currentPos()), bp)
 				case biliBarIDSponsor:
 					if strings.TrimSpace(a.sponsor.server) != "" {
 						spWas := bp.sponsor.menuOpen
@@ -3074,6 +3109,8 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 					if inMain && iconButton(c.Key("bili-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
 						a.toggleStealth()
 					}
+				case biliBarIDImmersive:
+					a.immersiveButton(c, "bili-immersive")
 				case biliBarIDExt:
 					a.extPlayerButton(c, "bili-ext", func() { a.biliHandoffFor(bp) })
 				case biliBarIDSplit:
@@ -3098,6 +3135,17 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 					}
 				}
 			}
+			var extra []func()
+			for _, id := range order {
+				switch i := biliBarCatalog.byID[id].root; {
+				case hides(id):
+				case i < 0 || show[i]:
+					draw(id)
+				case rest(i):
+					extra = append(extra, func() { draw(id) })
+				}
+			}
+			a.barMore(c, &bp.moreOpen, extra)
 			if bp.speedOpen || bp.volumeOpen {
 				bp.audioOpen = false
 			}
@@ -3139,8 +3187,8 @@ func (a *app) biliInlineDanmakuInput(c *ui.Context, bp *biliPlayer, width float3
 	})
 }
 
-// The items of the B 站 player's bar that give way when it is too narrow for
-// all of them, as hgBarItem: in this order, the first kept longest. Play, the
+// The items of the B 站 player's bar that go into 更多 when it is too narrow
+// for all of them, as hgBarItem: in this order, the first kept longest. Play, the
 // time, listen, volume, 网页全屏 and 全屏 always show.
 const (
 	biliBarDrawer   = iota // the comments and the parts beside, or over, the video
@@ -3162,9 +3210,11 @@ const (
 	biliBarDownload     // 下载 (#349), also below the stage
 	biliBarDanmakuInput // inline danmaku composer when no footer sits below the stage (#547)
 	biliBarClear
+	biliBarFolder        // 本地收藏夹 (#2028), also below the stage
 	biliBarSponsor       // 空降 (#278), once a server is set
 	biliBarStealth       // 隐身模式 (#370)
 	biliBarEpisodesSpare // 选集 while the side panel, which has it too, is open
+	biliBarImmersive     // 沉浸播放 (#2093), also on its key
 	biliBarItems
 )
 
@@ -3982,7 +4032,7 @@ func (a *app) biliPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 		if len(bp.detail.Pages) > 1 {
 			a.biliPagesAbove(c, b, bp)
 		}
-		a.biliSeasonOrderRow(c, bp)
+		a.biliSeasonHead(c, bp)
 		playing = 1 + activeSeasonIdx
 		rows = append(rows, partRow{isHeader: true, header: "合集 · " + biliFirstNonEmpty(sn.Title, "视频合集"), dlSource: biliDLSourceSeason})
 		for i := range sn.Episodes {
@@ -4214,7 +4264,7 @@ func (a *app) biliCommentsDrawerBody(c *ui.Context, b *biliApp, bp biliCommentPa
 	if bp.player != nil && bp.player.owner != nil {
 		list.TrackScroll(&f.windowScroll)
 	} else {
-		a.scrollables.addList(&f.list)
+		a.scrollables.addComments(&f.list)
 	}
 	composer()
 }

@@ -116,15 +116,17 @@ final class AppStore {
         .readListen: .fanqie,
     ]
     private(set) var selectedChannelByMode: [ModeID: String] = [:]
-    private(set) var hongguoCompactList: Bool
-    private(set) var liveCompactList: Bool
+    private(set) var hongguoCompactList = false
+    private(set) var liveCompactList = false
     /// The mode the app opens on (#1112), kept on this device only.
-    private(set) var launchMode: ModeID
+    private(set) var launchMode: ModeID = .douyin
+    /// The platforms last used, newest first: what a long press on the app's icon offers (#1998).
+    private(set) var recentModes: [ModeID]
     /// The tab each mode opens on until one is picked this session (#1112); a mode without one opens
     /// on its first tab.
-    private(set) var launchChannels: [ModeID: String]
+    private(set) var launchChannels: [ModeID: String] = [:]
     /// The live player's layout as last chosen; one room until then (#1111).
-    private(set) var liveGridLayout: LiveGridLayout
+    private(set) var liveGridLayout: LiveGridLayout = .single
     private let defaults: UserDefaults
     let cast = CastStore()
 
@@ -197,6 +199,8 @@ final class AppStore {
     private(set) var tvboxSources: [TvboxSourceItem] = []
     private(set) var companionStatus: CompanionStatusSnapshot?
     private(set) var recentSearches: [String] = []
+    /// Whom 抖音's share panel last offered, and the account they are of.
+    private var shareFriends: (account: String, list: [DouyinShareFriendItem])?
     /// The core's download jobs, newest first as the core lists them; `download.updated` keeps them current.
     private(set) var downloads: [CoreDownloadItem] = []
     private(set) var hiddenLiveChannels: Set<String> = []
@@ -223,6 +227,18 @@ final class AppStore {
         self.startRuntime = startRuntime
         self.coreClientConfiguration = coreClientConfiguration
         self.feedCacheDirectory = feedCacheDirectory ?? (defaults == .standard ? Self.defaultFeedCacheDirectory() : nil)
+        cachedChannelsByMode = Self.loadCachedChannels(defaults: defaults)
+        settings = Self.loadLocalSettings(over: AppSettings(), defaults: defaults)
+        recentModes = (defaults.stringArray(forKey: LocalSettingsKey.recentModes) ?? []).map(ModeID.init(rawValue:))
+        loadLayoutPreferences()
+        activeMode = launchMode
+        rememberedModes[launchMode.group] = launchMode
+        if forcesMock {
+            seedMockData()
+        }
+    }
+
+    private func loadLayoutPreferences() {
         hongguoCompactList = defaults.bool(forKey: LocalSettingsKey.hongguoCompactList)
         liveCompactList = defaults.bool(forKey: LocalSettingsKey.liveCompactList)
         launchMode = defaults.string(forKey: LocalSettingsKey.launchMode).map(ModeID.init(rawValue:)) ?? .douyin
@@ -230,13 +246,6 @@ final class AppStore {
         launchChannels = Dictionary(uniqueKeysWithValues: savedChannels.map { (ModeID(rawValue: $0.key), $0.value) })
         liveGridLayout = defaults.string(forKey: LocalSettingsKey.liveGridLayout).flatMap(LiveGridLayout.init(rawValue:)) ?? .single
         hiddenLiveChannels = Set(defaults.stringArray(forKey: LocalSettingsKey.hiddenLiveChannels) ?? [])
-        cachedChannelsByMode = Self.loadCachedChannels(defaults: defaults)
-        settings = Self.loadLocalSettings(over: AppSettings(), defaults: defaults)
-        activeMode = launchMode
-        rememberedModes[launchMode.group] = launchMode
-        if forcesMock {
-            seedMockData()
-        }
     }
 
     // MARK: - Core lifecycle
@@ -674,6 +683,10 @@ final class AppStore {
         ModeRegistry.shared.update(plugins: modes, iconURL: coreClient.iconURL)
         modeStatuses = statuses
         authStates = states
+        if let mode = awaitedMode {
+            awaitedMode = nil
+            if isInstalled(mode) { selectMode(mode) }
+        }
         // An uninstalled plugin's page goes away: back to the default mode, else the first shown.
         if !isInstalled(activeMode), let fallback = fallbackMode {
             selectMode(fallback)
@@ -866,13 +879,22 @@ final class AppStore {
         static let videoMirror = "MyDouyin.local.videoMirror"
         static let hidesShortCaption = "MyDouyin.local.hidesShortCaption"
         static let hidesHongguoProgress = "MyDouyin.local.hidesHongguoProgress"
+        static let hidesShortProgress = "MyDouyin.local.hidesShortProgress"
+        static let hidesShortTopKeys = "MyDouyin.local.hidesShortTopKeys"
+        static let showsPauseIcon = "MyDouyin.local.showsPauseIcon"
+        static let hidesBiliBanner = "MyDouyin.local.hidesBiliBanner"
+        static let hidesBiliResume = "MyDouyin.local.hidesBiliResume"
+        static let hidesHotSearch = "MyDouyin.local.hidesHotSearch"
+        static let searchScope = "MyDouyin.local.searchScope"
         static let leftSwipeOpensAuthor = "MyDouyin.local.leftSwipeOpensAuthor"
+        static let dramaAutoplayNext = "MyDouyin.local.dramaAutoplayNext"
         static let douyinTabOrder = "MyDouyin.local.douyinTabOrder"
         static let hidesDouyinInbox = "MyDouyin.local.hidesDouyinInbox"
         static let xhsTextPercent = "MyDouyin.local.xhsTextPercent"
         static let xhsBrowsePercent = "MyDouyin.local.xhsBrowsePercent"
         static let hongguoCompactList = "MyDouyin.local.hongguoCompactList"
         static let liveCompactList = "MyDouyin.local.liveCompactList"
+        static let recentModes = "MyDouyin.local.recentModes"
         static let launchMode = "MyDouyin.local.launchMode"
         static let launchChannels = "MyDouyin.local.launchChannels"
         static let liveGridLayout = "MyDouyin.local.liveGridLayout"
@@ -908,7 +930,15 @@ final class AppStore {
         }
         settings.hidesShortCaption = defaults.bool(forKey: LocalSettingsKey.hidesShortCaption)
         settings.hidesHongguoProgress = defaults.bool(forKey: LocalSettingsKey.hidesHongguoProgress)
+        settings.hidesShortProgress = defaults.bool(forKey: LocalSettingsKey.hidesShortProgress)
+        settings.hidesShortTopKeys = defaults.bool(forKey: LocalSettingsKey.hidesShortTopKeys)
+        settings.showsPauseIcon = defaults.object(forKey: LocalSettingsKey.showsPauseIcon) as? Bool ?? true
+        settings.hidesBiliBanner = defaults.bool(forKey: LocalSettingsKey.hidesBiliBanner)
+        settings.hidesBiliResume = defaults.bool(forKey: LocalSettingsKey.hidesBiliResume)
+        settings.hidesHotSearch = defaults.bool(forKey: LocalSettingsKey.hidesHotSearch)
+        settings.searchScope = defaults.string(forKey: LocalSettingsKey.searchScope).flatMap(SearchScope.init) ?? .currentMode
         settings.leftSwipeOpensAuthor = defaults.object(forKey: LocalSettingsKey.leftSwipeOpensAuthor) as? Bool ?? true
+        settings.dramaAutoplayNext = defaults.object(forKey: LocalSettingsKey.dramaAutoplayNext) as? Bool ?? true
         settings.douyinTabOrder = defaults.stringArray(forKey: LocalSettingsKey.douyinTabOrder) ?? []
         settings.hidesDouyinInbox = defaults.bool(forKey: LocalSettingsKey.hidesDouyinInbox)
         if let percent = defaults.object(forKey: LocalSettingsKey.xhsTextPercent) as? Int, AppSettings.xhsTextPercents.contains(percent) {
@@ -931,7 +961,15 @@ final class AppStore {
         defaults.set(settings.videoMirror.rawValue, forKey: LocalSettingsKey.videoMirror)
         defaults.set(settings.hidesShortCaption, forKey: LocalSettingsKey.hidesShortCaption)
         defaults.set(settings.hidesHongguoProgress, forKey: LocalSettingsKey.hidesHongguoProgress)
+        defaults.set(settings.hidesShortProgress, forKey: LocalSettingsKey.hidesShortProgress)
+        defaults.set(settings.hidesShortTopKeys, forKey: LocalSettingsKey.hidesShortTopKeys)
+        defaults.set(settings.showsPauseIcon, forKey: LocalSettingsKey.showsPauseIcon)
+        defaults.set(settings.hidesBiliBanner, forKey: LocalSettingsKey.hidesBiliBanner)
+        defaults.set(settings.hidesBiliResume, forKey: LocalSettingsKey.hidesBiliResume)
+        defaults.set(settings.hidesHotSearch, forKey: LocalSettingsKey.hidesHotSearch)
+        defaults.set(settings.searchScope.rawValue, forKey: LocalSettingsKey.searchScope)
         defaults.set(settings.leftSwipeOpensAuthor, forKey: LocalSettingsKey.leftSwipeOpensAuthor)
+        defaults.set(settings.dramaAutoplayNext, forKey: LocalSettingsKey.dramaAutoplayNext)
         defaults.set(settings.douyinTabOrder, forKey: LocalSettingsKey.douyinTabOrder)
         defaults.set(settings.hidesDouyinInbox, forKey: LocalSettingsKey.hidesDouyinInbox)
         defaults.set(settings.xhsTextPercent, forKey: LocalSettingsKey.xhsTextPercent)
@@ -965,9 +1003,19 @@ final class AppStore {
         return visibleGroups.first.map(primaryMode(for:))
     }
 
+    /// A plugin a link opened the app on before the core listed any (#1998), until it does or another platform is chosen.
+    private var awaitedMode: ModeID?
+
+    func selectOnceInstalled(_ mode: ModeID) {
+        awaitedMode = mode
+    }
+
     func selectMode(_ mode: ModeID) {
         activeMode = mode
+        awaitedMode = nil
         rememberedModes[mode.group] = mode
+        recentModes = [mode] + recentModes.filter { $0 != mode }.prefix(HomeScreenShortcuts.limit - 1)
+        defaults.set(recentModes.map(\.rawValue), forKey: LocalSettingsKey.recentModes)
         NotificationCenter.default.post(name: .myDouyinModeDidChange, object: self)
         if mode == .hongguo { syncHongguoCloud(force: false) }
     }
@@ -1645,24 +1693,55 @@ final class AppStore {
         return (coreRepository.card(result.card), result.added)
     }
 
+    private func isLocalPreference(_ key: String) -> Bool {
+        if key == LocalSettingsKey.recentModes || key == LocalSettingsKey.cachedChannelsByMode || key == LocalSettingsKey.appearance { return false }
+        return key.hasPrefix("MyDouyin.local.") || key.hasPrefix("mydouyin.fanqie.audio.")
+    }
+
     /// A backup file of `file`'s kind as the desktop writes it (#1110).
     func exportBackup(_ file: BackupFile) async throws -> Data {
         guard let coreClient else { throw AppStoreError.coreUnavailable("内核还没启动，稍后再试") }
-        return try await coreClient.exportBackup(file)
+        guard file == .settings else { return try await coreClient.exportBackup(file) }
+        try await saveSettingsToCore()
+        persistLocalSettings()
+        let data = try await coreClient.exportSettings(theme: settings.appearance.rawValue)
+        guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
+        json["ios"] = defaults.dictionaryRepresentation().filter { isLocalPreference($0.key) }
+        return try JSONSerialization.data(withJSONObject: json)
     }
 
     /// Merges a backup file from the desktop or a phone, then refreshes what shows it.
     func importBackup(_ file: BackupFile, data: Data) async throws -> CoreBackupImportResult {
         guard let coreClient else { throw AppStoreError.coreUnavailable("内核还没启动，稍后再试") }
-        let result = try await coreClient.importBackup(file, data: data)
         switch file {
-        case .liveFollows:
-            NotificationCenter.default.post(name: .myDouyinLiveFollowsDidChange, object: self)
-        case .hongguoTrack:
-            await refreshHistory()
-            NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
+        case .settings:
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let local = json?["ios"] as? [String: Any]
+            if let local, !PropertyListSerialization.propertyList(local, isValidFor: .binary) { throw CocoaError(.fileReadCorruptFile) }
+            try await saveSettingsToCore()
+            let core = try await coreClient.importSettings(data)
+            if let local {
+                for key in defaults.dictionaryRepresentation().keys where isLocalPreference(key) && local[key] == nil {
+                    defaults.removeObject(forKey: key)
+                }
+                for (key, value) in local where isLocalPreference(key) { defaults.set(value, forKey: key) }
+                loadLayoutPreferences()
+            }
+            if let theme = AppAppearanceMode(rawValue: core.theme) { defaults.set(theme.rawValue, forKey: LocalSettingsKey.appearance) }
+            isApplyingCoreSettings = true
+            settings = Self.loadLocalSettings(over: local == nil ? settings : AppSettings(), defaults: defaults)
+            applyCoreSettings(core)
+            return CoreBackupImportResult()
+        case .liveFollows, .hongguoTrack:
+            let result = try await coreClient.importBackup(file, data: data)
+            if file == .liveFollows {
+                NotificationCenter.default.post(name: .myDouyinLiveFollowsDidChange, object: self)
+            } else {
+                await refreshHistory()
+                NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
+            }
+            return result
         }
-        return result
     }
 
     func toggleHongguoLayout() {
@@ -1719,10 +1798,16 @@ final class AppStore {
 
     /// Hands cookies to the mode (POST /api/v1/auth/{mode}/import), then the new login state.
     @discardableResult
-    func importCookies(_ cookies: [CoreCookie], for mode: ModeID) async throws -> CoreAuthState {
+    func importCookies(_ cookies: [CoreCookie], for mode: ModeID, platform: String = "") async throws -> CoreAuthState {
         let client = try await client()
         if mode == .douyin { await bridge?.importingDouyinLogin(cookies) }
-        let state = try await client.importAuth(mode: mode, payload: cookies)
+        struct SiteCookies: Encodable { let platform: String; let cookies: [CoreCookie] }
+        let state: CoreAuthState
+        if platform.isEmpty {
+            state = try await client.importAuth(mode: mode, payload: cookies)
+        } else {
+            state = try await client.importAuth(mode: mode, payload: SiteCookies(platform: platform, cookies: cookies))
+        }
         await refreshModeStatuses()
         return state
     }
@@ -1934,6 +2019,20 @@ final class AppStore {
     // MARK: - Search history
 
     /// The core's recent queries, from a `suggest` reply.
+    private var douyinAccount: String { authStates[.douyin]?.account ?? "" }
+
+    /// The friends the share sheet opens with while it asks for them again (#1962).
+    var knownShareFriends: [DouyinShareFriendItem] {
+        shareFriends?.account == douyinAccount ? shareFriends?.list ?? [] : []
+    }
+
+    func loadShareFriends() async throws -> [DouyinShareFriendItem] {
+        let account = douyinAccount
+        let list = try await media().douyinShareFriends()
+        shareFriends = (account, list)
+        return list
+    }
+
     func updateRecentSearches(_ words: [String]) {
         recentSearches = words
     }
@@ -2301,7 +2400,7 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
             return MockMediaRepository.shared.comments(for: card)
         }
         let total = (episodeId?.isEmpty == false && card.source == .hongguo) ? 326 : (card.source == .hongguo ? 1080 : items.count)
-        return PagedCommentResult(items: items, nextCursor: "", hasMore: false, canPost: card.source != .hongguo, totalCount: total)
+        return PagedCommentResult(items: items, nextCursor: "", hasMore: false, canPost: card.source != .hongguo, canLike: true, totalCount: total)
     }
 
     func commentReplies(for card: MediaCard, parentId: String, cursor: String) async throws -> PagedCommentResult {
@@ -2331,7 +2430,7 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
         throw Self.unsupported
     }
 
-    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool) async throws {}
+    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool, reply: Bool) async throws {}
 
     func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem] { [] }
 
@@ -2351,7 +2450,7 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
         await MainActor.run { Array(AppStore.shared.watchHistory.prefix(limit)) }
     }
 
-    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, wantQuality: String, audioQuality: String, audioTrack: String, keepLive: Bool) async throws -> PlaySessionData {
+    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, wantQuality: String, audioQuality: String, audioTrack: String, keepLive: Bool, livePreview: Bool) async throws -> PlaySessionData {
         throw Self.unsupported
     }
 

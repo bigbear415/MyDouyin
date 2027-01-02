@@ -416,6 +416,79 @@ final class FeatureContractTests: XCTestCase {
                      "nothing on disk and no core copy")
     }
 
+    func testOfflineEpisodeTitlesIgnoreSeriesCount() {
+        let items = (0..<80).map { index in
+            CoreDownloadItem(jobId: "e\(index)", source: "hongguo", id: "show", title: "剧", subtitle: "全134集", episodeIndex: index, mediaType: "video", status: "completed")
+        }
+        XCTAssertEqual(OfflineDownloadGroup.groups(items).first?.items.map(OfflineDownloadGroup.episodeTitle), (1...80).map { "第 \($0) 集" })
+        XCTAssertEqual(OfflineDownloadGroup.episodeTitle(CoreDownloadItem(subtitle: "共 134 集", episodeIndex: 12)), "第 13 集")
+        XCTAssertEqual(OfflineDownloadGroup.episodeTitle(CoreDownloadItem(subtitle: "更新至12集", episodeIndex: 4)), "第 5 集")
+        XCTAssertEqual(OfflineDownloadGroup.episodeTitle(CoreDownloadItem(subtitle: "", episodeIndex: 2)), "第 3 集")
+        XCTAssertEqual(OfflineDownloadGroup.episodeTitle(CoreDownloadItem(subtitle: "第2季 第1集", episodeIndex: 10)), "第2季 第1集")
+        XCTAssertEqual(OfflineDownloadGroup.episodeTitle(CoreDownloadItem(subtitle: "特别篇", episodeIndex: 10)), "特别篇")
+    }
+
+    func testOfflineGroupsSeparateSitesAndKeepAllStatuses() {
+        let items = [
+            CoreDownloadItem(jobId: "a3", source: "hongguo", id: "same", title: "剧", episodeIndex: 2, status: "completed"),
+            CoreDownloadItem(jobId: "a1", source: "hongguo", id: "same", title: "剧", episodeIndex: 0, status: "downloading"),
+            CoreDownloadItem(jobId: "a2", source: "hongguo", id: "same", title: "剧", episodeIndex: 1, status: "failed"),
+            CoreDownloadItem(jobId: "b1", source: "tvbox", id: "same", title: "另一部", episodeIndex: 0, status: "completed"),
+            CoreDownloadItem(jobId: "single", source: "douyin", id: "solo", title: "独立视频", status: "completed")
+        ]
+        let groups = OfflineDownloadGroup.groups(items)
+        XCTAssertEqual(groups.count, 3)
+        XCTAssertEqual(groups.first(where: { $0.items.contains(items[0]) })?.items.map(\.jobId), ["a1", "a2", "a3"])
+        XCTAssertFalse(groups.first(where: { $0.items.contains(items[4]) })!.episodic)
+    }
+
+    func testOfflineManagerScopeSurvivesDeletingSecondEpisode() {
+        let first = CoreDownloadItem(jobId: "e1", source: "tvbox", id: "show", title: "剧", episodeIndex: 0, mediaType: "video", status: "completed")
+        let second = CoreDownloadItem(jobId: "e2", source: "tvbox", id: "show", title: "剧", episodeIndex: 1, mediaType: "video", status: "completed")
+        let otherSite = CoreDownloadItem(jobId: "x", source: "hongguo", id: "show", mediaType: "video", status: "completed")
+        let otherKind = CoreDownloadItem(jobId: "y", source: "tvbox", id: "show", mediaType: "audio", status: "completed")
+        let original = OfflineDownloadGroup.groups([first, second]).first!
+        XCTAssertTrue(original.episodic)
+        let remaining = original.managerGroups(from: [first, otherSite, otherKind])
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(remaining.first?.key, original.key)
+        XCTAssertEqual(remaining.first?.items.map(\.jobId), ["e1"])
+        XCTAssertTrue(original.managerGroups(from: [otherSite, otherKind]).isEmpty)
+        let standalone = OfflineDownloadGroup.groups([first]).first!
+        XCTAssertFalse(standalone.episodic)
+        XCTAssertEqual(standalone.managerGroups(from: [first, second]).first?.items.map(\.jobId), ["e1"])
+    }
+
+    func testOfflineQueueOnlyUsesFinishedEpisodesInOrder() {
+        let a = CoreDownloadItem(jobId: "a", source: "hongguo", id: "show", episodeIndex: 0, mediaType: "video", status: "completed")
+        let c = CoreDownloadItem(jobId: "c", source: "hongguo", id: "show", episodeIndex: 2, mediaType: "video", status: "completed")
+        let failed = CoreDownloadItem(jobId: "b", source: "hongguo", id: "show", episodeIndex: 1, status: "failed")
+        let other = CoreDownloadItem(jobId: "d", source: "tvbox", id: "show", episodeIndex: 1, status: "completed")
+        XCTAssertEqual(OfflineDownloadGroup.playableEpisodes([c, failed, other, a], around: a).map(\.jobId), ["a", "c"])
+    }
+
+    @MainActor
+    func testOfflinePlayerAdvancesWithoutOpeningOnlineSession() async throws {
+        let harness = try DouyinHarness()
+        let clip = try await DouyinHarness.clip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let items = [
+            CoreDownloadItem(jobId: "a", source: "hongguo", id: "show", title: "剧", episodeIndex: 0, mediaType: "video", streamType: "progressive", status: "completed", filePath: clip.path),
+            CoreDownloadItem(jobId: "b", source: "hongguo", id: "show", title: "剧", episodeIndex: 1, mediaType: "video", status: "failed"),
+            CoreDownloadItem(jobId: "c", source: "hongguo", id: "show", title: "剧", episodeIndex: 2, mediaType: "video", streamType: "progressive", status: "completed", filePath: clip.path)
+        ]
+        MockURLProtocol.route("/api/v1/downloads", 200, try JSONEncoder().encode(CoreDownloadsResponse(items: items)))
+        await harness.store.refreshDownloads()
+        harness.store.settings.autoplayNext = true
+        let vc = LongPlayerViewController(card: harness.repository.offlineCard(items[0]), episodeIndex: 0, multiLive: false, store: harness.store, router: harness.router, offlineDownload: items[0])
+        vc.loadViewIfNeeded()
+        vc.playbackEnded()
+        XCTAssertEqual(vc.playingCard.extra["offlineJobId"], .string("c"))
+        vc.playbackEnded()
+        XCTAssertEqual(vc.playingCard.extra["offlineJobId"], .string("c"))
+        XCTAssertTrue(MockURLProtocol.captured(path: "/api/v1/play").isEmpty)
+    }
+
     // MARK: - Launch page (#1112)
 
     @MainActor
@@ -477,6 +550,28 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(store.liveGridLayout, .single, "a room opens on its own, not in a 2×2 grid")
         store.setLiveGridLayout(.quad)
         XCTAssertEqual(AppStore(repository: MockMediaRepository.shared, defaults: defaults).liveGridLayout, .quad, "a layout picked in the player is kept")
+    }
+
+    @MainActor
+    func testLocalSettingsBackup() async throws {
+        let client = try makeClient()
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        MockURLProtocol.respond(200, Data("{}".utf8))
+        MockURLProtocol.route("/api/v1/backup/settings/export", 200, try JSONEncoder().encode(#"{"settings":{"theme":"light"}}"#))
+        MockURLProtocol.route("/api/v1/backup/settings/import", 200, Data(#"{"theme":"light"}"#.utf8))
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+        store.settings.readerFontSize = 24
+        store.toggleHongguoLayout()
+        let data = try await store.exportBackup(.settings)
+        store.settings.readerFontSize = 16
+        store.toggleHongguoLayout()
+        _ = try await store.importBackup(.settings, data: data)
+        XCTAssertEqual(store.settings.readerFontSize, 24)
+        XCTAssertTrue(store.hongguoCompactList)
+        XCTAssertEqual(store.settings.appearance, .light)
     }
 
     // MARK: - Backup files (#1110)

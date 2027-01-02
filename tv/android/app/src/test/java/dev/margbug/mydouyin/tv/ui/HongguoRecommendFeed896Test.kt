@@ -1,8 +1,14 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -16,6 +22,7 @@ import androidx.compose.ui.test.swipe
 import androidx.media3.common.Player
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.DanmakuInfo
 import dev.margbug.mydouyin.tv.core.Detail
 import dev.margbug.mydouyin.tv.core.DramaInfo
 import dev.margbug.mydouyin.tv.core.Episode
@@ -94,7 +101,7 @@ class HongguoRecommendFeed896Test {
         sessionId = "s-$id-$episode", source = Mode.HONGGUO, id = id, title = "短剧 $id",
         streamUrl = core.server.url("/$id-$episode.mp4").toString(), isVertical = true, durationSec = 60,
         episodes = List(3) { Episode(index = it, id = "$id-ep$it", title = "第${it + 1}集") },
-        currentEpisodeIndex = episode,
+        currentEpisodeIndex = episode, danmaku = DanmakuInfo(supported = true),
     )
 
     private fun recommendFeed(): AppViewModel {
@@ -103,6 +110,28 @@ class HongguoRecommendFeed896Test {
         core.await { vm.playback.session?.id == "h0" }
         assertEquals("hongguo/recommend", vm.embeddedFeedKey)
         return vm
+    }
+
+    /** #2063: 刷剧 turns to landscape where it is, as 抖音 does, with its bar's 弹 still there, and back. */
+    @Test fun theFeedTurnsToLandscapeAndBack() {
+        var orientation by mutableStateOf(Configuration.ORIENTATION_PORTRAIT)
+        val vm = core.readyVm(Mode.HONGGUO).also { vms += it }
+        compose.setContent {
+            val config = Configuration(LocalConfiguration.current).also { it.orientation = orientation }
+            CompositionLocalProvider(LocalIsTv provides false, LocalConfiguration provides config) { AppRoot(vm) }
+        }
+        core.await { vm.playback.session?.id == "h0" }
+        compose.saveUiCapture("2063-portrait")
+        compose.onNodeWithText("横屏").performClick()
+        core.await { compose.activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
+        compose.runMain { orientation = Configuration.ORIENTATION_LANDSCAPE }
+        core.await { vm.cleanScreenChromeHidden }
+        assertEquals("h0", vm.playback.session?.id)
+        assertEquals("hongguo/recommend", vm.embeddedFeedKey)
+        compose.onNodeWithContentDescription("弹幕").assertExists()
+
+        compose.onNodeWithText("竖屏").performClick()
+        core.await { compose.activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT }
     }
 
     private fun plays(id: String) =
@@ -119,19 +148,14 @@ class HongguoRecommendFeed896Test {
 
     private fun episode(vm: AppViewModel) = vm.playback.session?.currentEpisodeIndex
 
-    private fun settingsSaves() = core.requests.count { it.first.method == "PUT" && it.first.requestUrl!!.encodedPath == "/api/v1/settings" }
-
     private fun autoplay(vm: AppViewModel, on: Boolean) {
-        val saves = settingsSaves()
-        compose.runMain { vm.updateSettings { it.copy(autoplayNext = on) } }
-        core.await { settingsSaves() > saves }
+        compose.runMain { vm.updateHongguoAutoplayNext(on) }
         compose.idleMain()
-        assertEquals(on, vm.settings.autoplayNext)
     }
 
     @Test fun withAutoplayOnTheFeedPlaysTheNextEpisodeThenTheNextDrama() {
         val vm = recommendFeed()
-        assertTrue("自动连播 is on by default", vm.settings.autoplayNext)
+        assertTrue("红果's 自动连播 is on by default", vm.hongguoAutoplayNext)
         core.await { vm.playback.player != null }
 
         compose.runMain { vm.onPlaybackEnded() }
@@ -250,6 +274,39 @@ class HongguoRecommendFeed896Test {
         assertEquals("the feed goes on at episode 3, not from the first (#1654)", 2, episode(vm))
         assertEquals(1, vm.playbackQueue?.index)
         assertEquals("the next drama still starts at its first episode", 0, vm.playbackQueue?.cards?.get(2)?.episode)
+    }
+
+    /** #2031: 看完整 opens the drama's own page, and back from it the feed plays on where it was. */
+    @Test fun 看完整OpensTheDramaAndBackFindsTheFeedAsLeft() {
+        val feed = core.route
+        core.route = { req, body ->
+            if (!req.requestUrl!!.encodedPath.endsWith("/hongguo/detail")) feed(req, body)
+            else PhoneTestCore.json(CoreJson.encodeToString(Detail(card = cards[1], routes = listOf(Route("r", "选集", List(3) { Episode(it, "h1-ep$it", "第${it + 1}集") })))))
+        }
+        val vm = recommendFeed()
+        compose.runMain { vm.stepShortFeed(1) }
+        core.await { vm.playback.session?.id == "h1" && vm.playback.player != null }
+        compose.saveUiCapture("2031-android-feed")
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(captionShown = false) } }
+        compose.idleMain()
+        val loads = feedLoads()
+        // Still there with 隐藏作者与标题 on.
+        compose.onNodeWithText("看完整 · 共 3 集", substring = true).performClick()
+        core.await { vm.remote == RemoteState.DetailSheet && vm.detail?.card?.id == "h1" }
+        compose.idleMain()
+        compose.saveUiCapture("2031-android-detail")
+
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        core.await { vm.remote is RemoteState.Browse && vm.playbackQueue?.feedKey == "hongguo/recommend" && vm.playback.session?.id == "h1" }
+        assertEquals("the same place in the same list", 1, vm.playbackQueue?.index)
+        assertEquals(loads, feedLoads())
+        swipe(up = true)
+        core.await { vm.playback.session?.id == "h2" }
+
+        // On its own the drama has 选集 and is being watched whole already.
+        compose.runMain { vm.openDramaBinge() }
+        compose.idleMain()
+        compose.onNodeWithText("看完整", substring = true).assertDoesNotExist()
     }
 
     /** #1825: a plugin's short drama gets 红果's player: its episodes arrive after it starts, and no 评论 where it has none. */

@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import MediaPlayer
 import UIKit
 
 /// Timing rules shared by the video and audio players, kept pure so tests can pin them.
@@ -114,6 +115,7 @@ struct PlaybackRequest: Hashable, Sendable {
     var audioQuality: String = ""
     var audioTrack: String = ""
     var keepLive: Bool = false
+    var livePreview: Bool = false
 }
 
 /// Explicit playback lifecycle state machine for `PlaybackEngine`.
@@ -160,6 +162,8 @@ final class PlaybackEngine: NSObject {
 
     let videoView = PlayerVideoView()
     var onStateChange: ((PlaybackState) -> Void)?
+    /// A headset's pause (true) or play, for a screen that keeps its own; without it the engine does it.
+    var onMediaKey: ((_ paused: Bool) -> Void)?
     /// The stream ended, or reached the outro the core marked.
     var onEnded: (() -> Void)?
     /// Called when the user taps restore on a Picture in Picture window.
@@ -197,6 +201,7 @@ final class PlaybackEngine: NSObject {
             if state != oldValue {
                 updateBackgroundPlaybackRegistration()
                 onStateChange?(state)
+                if state.session == nil { MediaKeys.shared.drop(self) } else if !isMuted { MediaKeys.shared.update(self) }
             }
         }
     }
@@ -298,6 +303,8 @@ final class PlaybackEngine: NSObject {
     private(set) var isAtStart = false
     private var endedFired = false
     private var lastReport = Date.distantPast
+    private var tvboxReport: Task<Void, Never>?
+    static let tvboxProgressSaved = Notification.Name("MyDouyin.tvboxProgressSaved")
     private var observations: [NSKeyValueObservation] = []
     private var itemObservations: [NSKeyValueObservation] = []
     private nonisolated(unsafe) var timeObserver: Any?
@@ -387,6 +394,8 @@ final class PlaybackEngine: NSObject {
     }
 
     /// The position the player is at right now, in seconds.
+    var liveStreamState: LiveStreamState { player.currentItem.map(LiveStreamState.init(item:)) ?? LiveStreamState() }
+
     var currentSeconds: Double {
         let seconds = player.currentTime().seconds
         return seconds.isFinite ? max(0, seconds) : 0
@@ -543,7 +552,7 @@ final class PlaybackEngine: NSObject {
                 let session = try await repository.play(
                     request.card, routeId: request.routeId, episodeIndex: request.episodeIndex,
                     episodeId: request.episodeId, quality: request.quality, wantQuality: wantQuality,
-                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive
+                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive, livePreview: request.livePreview
                 )
                 guard let self, token == self.generation, !Task.isCancelled else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }
@@ -1055,6 +1064,7 @@ final class PlaybackEngine: NSObject {
         ) else {
             return
         }
+        MediaKeys.shared.leaveScreen(self)
         player.pause()
         if wasPlayingBeforeBackground {
             reportProgress(flush: true)
@@ -1079,6 +1089,7 @@ final class PlaybackEngine: NSObject {
     }
 
     private func handleWillEnterForeground() {
+        MediaKeys.shared.returnToScreen(self)
         isAppInactive = false
         pausedForInactive = false
         let shouldResume = wasPlayingBeforeBackground
@@ -1254,7 +1265,7 @@ final class PlaybackEngine: NSObject {
                 let session = try await repository.play(
                     request.card, routeId: request.routeId, episodeIndex: request.episodeIndex,
                     episodeId: request.episodeId, quality: request.quality, wantQuality: self.store.wantedQuality(for: request.card),
-                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive
+                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive, livePreview: request.livePreview
                 )
                 guard token == self.generation, !Task.isCancelled else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }
@@ -1337,6 +1348,7 @@ final class PlaybackEngine: NSObject {
             }
         }
         state.currentSec = target
+        MediaKeys.shared.publishNowPlaying()
     }
 
     func setRate(_ newRate: Float) {
@@ -1554,7 +1566,18 @@ final class PlaybackEngine: NSObject {
             session: session, origin: repository.wireCard(request.card), requestedEpisode: request.episodeIndex,
             positionSec: position, durationSec: duration, finished: finished, flush: flush
         )
-        Task { try? await client.reportProgress(report) }
+        if report.source == .tvbox {
+            let previous = tvboxReport
+            tvboxReport = Task { [store] in
+                await previous?.value
+                guard (try? await client.reportProgress(report)) != nil else { return }
+                if flush {
+                    NotificationCenter.default.post(name: Self.tvboxProgressSaved, object: store, userInfo: ["id": report.id])
+                }
+            }
+        } else {
+            Task { try? await client.reportProgress(report) }
+        }
     }
 
     /// The core's progress report: the card the user opened, refreshed from the session.
@@ -1600,7 +1623,11 @@ final class PlaybackEngine: NSObject {
         stallWatchTask = nil
         if flush, !endedFired { reportProgress(flush: true) }
         if let id = state.session?.sessionId, !id.isEmpty, let client = store.coreClient {
-            Task { try? await client.closePlay(sessionId: id) }
+            let pending = tvboxReport
+            Task {
+                await pending?.value
+                try? await client.closePlay(sessionId: id)
+            }
         }
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
         player.pause()
@@ -1650,6 +1677,7 @@ final class PlaybackEngine: NSObject {
     static func message(for error: Error) -> String {
         if let core = error as? CoreClientError, let text = core.errorDescription { return text }
         let ns = error as NSError
+        if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorTimedOut { return "等待响应超时，请稍后重试" }
         if ns.domain == NSURLErrorDomain { return "连接内核失败：\(ns.localizedDescription)" }
         return error.localizedDescription
     }
@@ -1682,5 +1710,30 @@ extension PlaybackEngine: AVPictureInPictureControllerDelegate {
                 finish(true)
             }
         }
+    }
+}
+
+extension PlaybackEngine: MediaKeyTarget {
+    var mediaKeysPlaying: Bool { state.isPlaying }
+
+    var mediaKeyInfo: [String: Any] {
+        guard let session = state.session else { return [:] }
+        let card = session.card
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: card.title.isEmpty ? card.author : card.title,
+            MPMediaItemPropertyArtist: card.author,
+            MPMediaItemPropertyAlbumTitle: card.source.label,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: card.isLive,
+        ]
+        if !card.isLive {
+            info[MPMediaItemPropertyPlaybackDuration] = state.durationSec
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = state.currentSec
+        }
+        return info
+    }
+
+    func mediaKey(play: Bool) {
+        if let onMediaKey { onMediaKey(!play) } else if play { self.play() } else { pause() }
     }
 }

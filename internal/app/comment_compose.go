@@ -86,7 +86,8 @@ type commentDraft struct {
 	selEnd       int
 	hasSelection bool
 	wantFocus    bool
-	pendingCaret int // >= 0 moves caret after emoji/mention insertion
+	enter        bool // Enter was pressed in the box, for the next frame to act on
+	pendingCaret int  // >= 0 moves caret after emoji/mention insertion
 	reply        *replyTarget
 	image        *draftImage
 	emojiOpen    bool
@@ -94,6 +95,7 @@ type commentDraft struct {
 	mention      mentionPickerState
 	picking      bool
 	sending      bool
+	verified     bool // TikTok's check passed unseen since the last try to send
 	err          string
 }
 
@@ -524,17 +526,31 @@ func (a *app) commentComposer(c *ui.Context, sh *sheet) {
 		canSend := !d.sending && (text != "" || d.image != nil) && charCount <= commentMaxChars
 
 		var composeRow, emojiBtn ui.Element
-		composeRow = ui.Row(c.Key("compose-row")).Gap(4).Padding(5, 6, 5, 10).Radius(10).Background(pal.hover).AlignItems(ui.Center)
+		composeRow = ui.Row(c.Key("compose-row")).Gap(4).Padding(5, 6, 5, 10).Radius(10).Background(pal.hover).AlignItems(ui.End)
 		composeRow.Children(func() {
-			in := ui.TextInputBufferBase(c.Key("comment-input"), &d.buf).Bind(&d.input).
-				Grow(1).Shrink(1).MinWidth(0).Height(28).
-				FontSize(13).TextColor(pal.text).Placeholder(tl(placeholder)).PlaceholderColor(pal.faint).
+			in := ui.TextAreaBufferBase(c.Key("comment-input"), &d.buf).Bind(&d.input).Lines(1, 4).
+				Grow(1).Shrink(1).MinWidth(0).MinHeight(28).PaddingY(5).
+				FontSize(13).LineHeight(1.35).TextColor(pal.text).Placeholder(tl(placeholder)).PlaceholderColor(pal.faint).
 				Label(tl("评论内容")).
 				OnPaste(func(pasted string) bool {
 					if !allowImage || d.sending {
 						return false
 					}
 					return a.pasteCommentImage(sh, pasted)
+				}).
+				OnTextKey(func(k ui.TextKey) bool {
+					switch {
+					case k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0: // Shift+Enter breaks the line
+						d.enter = true
+						return true
+					case d.mention.open && k.Mods == 0 && (k.Key == ui.KeyUp || k.Key == ui.KeyDown):
+						n := len(a.filteredMentionFriends(d.mention.query))
+						if n > 0 {
+							d.mention.highlight = (d.mention.highlight + onOff(k.Key == ui.KeyUp, n-1, 1)) % n
+						}
+						return n > 0
+					}
+					return false
 				})
 			if allowImage && !d.sending && !in.Focused() && !c.FocusTakesText() {
 				wrap.OnShortcut(ui.Cmd, ui.KeyV, func() {
@@ -565,7 +581,8 @@ func (a *app) commentComposer(c *ui.Context, sh *sheet) {
 				d.err = ""
 			}
 			a.syncMentionTrigger(sh, allowMention, changed)
-			if in.Submitted() && !in.Composing() {
+			if d.enter {
+				d.enter = false
 				if allowMention && d.mention.open {
 					if friends := a.filteredMentionFriends(d.mention.query); len(friends) > 0 {
 						idx := min(max(d.mention.highlight, 0), len(friends)-1)
@@ -1171,8 +1188,17 @@ func (a *app) sendComment(sh *sheet) {
 					sh.draft.err = err.Error()
 				case errors.Is(err, tiktok.ErrVerify):
 					sh.draft.err = "TikTok 需要完成验证，验证后请再点发送"
-					a.verifyTikTok(videoID, func() {
-						sh.draft.err = "验证已完成，请再点发送"
+					// Sending again by itself could post twice. Held back a second
+					// time, the page shows for the user to look at.
+					probe := a.ttCommentsProbe(videoID)
+					if sh.draft.verified {
+						probe = nil
+					}
+					a.verifyTikTok(videoID, probe, func(err error) {
+						sh.draft.verified = err == nil
+						if err == nil {
+							sh.draft.err = "验证已完成，请再点发送"
+						}
 					})
 				case errors.Is(err, dy.ErrNeedLogin):
 					sh.draft.err = "评论未发送，请稍后重试"

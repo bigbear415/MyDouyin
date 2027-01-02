@@ -15,6 +15,7 @@ import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
@@ -44,6 +45,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w960dp-h540dp-land-television-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 class TvboxDeadSite1988Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val core = PhoneTestCore(compose)
@@ -104,6 +106,17 @@ class TvboxDeadSite1988Test {
 
     private fun focused(): String = compose.onAllNodes(isFocused()).fetchSemanticsNodes().lastOrNull()
         ?.config?.getOrNull(SemanticsProperties.Text).orEmpty().joinToString("")
+
+    @Test fun phoneCanSwitchAwayFromAFailedSite() {
+        default = "坏站"
+        val vm = core.readyVm(Mode.TVBOX)
+        compose.setContent {
+            CompositionLocalProvider(LocalIsTv provides false) { dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseScreen(vm) }
+        }
+        core.await { load(vm) is Load.Failed }
+        compose.onNodeWithText("乙站").assertIsDisplayed().performClick()
+        core.await { load(vm) is Load.Ready && asked.last()["site"] == "乙站" }
+    }
 
     @Test fun pickingADeadSiteKeepsTheSitesTheRailAndBackInReach() {
         val vm = library()

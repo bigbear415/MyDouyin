@@ -303,6 +303,8 @@ func TestShortCommentImages(t *testing.T) {
 }
 
 type fakeDYAPI struct {
+	commentLikes    []string
+	commentLikeErr  error
 	watched         []string
 	watchedErr      error
 	chats           []dy.Chat
@@ -325,6 +327,7 @@ type fakeDYAPI struct {
 	selfCalls       int
 	followingPages  map[string][][]dy.User
 	followingErr    error
+	followerPages   map[string][][]dy.User
 	likedPages      map[string][][]dy.Video
 	likedErr        error
 	collectedPages  [][]dy.Video
@@ -348,6 +351,8 @@ type fakeDYAPI struct {
 	music           dy.Music
 	musicErr        error
 	musicPages      [][]dy.Video
+	musicReads      int
+	relatedPages    map[string][][]dy.Video
 
 	published []dy.PublishCommentReq
 
@@ -367,6 +372,8 @@ type fakeDYAPI struct {
 
 	profileCalls  int
 	liveRoomCalls int
+	liveGuests    []dy.LiveGuest
+	guestCalls    int
 	followCalls   []struct {
 		uid, sec string
 		on       bool
@@ -442,6 +449,10 @@ func (f *fakeDYAPI) Following(secUID string) dy.Pager[dy.User] {
 	return sliceUserPager(f.followingPages[secUID], f.followingErr)
 }
 
+func (f *fakeDYAPI) Followers(secUID string) dy.Pager[dy.User] {
+	return sliceUserPager(f.followerPages[secUID], nil)
+}
+
 func (f *fakeDYAPI) Liked(secUID string) dy.Pager[dy.Video] {
 	return slicePager(f.likedPages[secUID], f.likedErr)
 }
@@ -449,7 +460,11 @@ func (f *fakeDYAPI) Liked(secUID string) dy.Pager[dy.Video] {
 func (f *fakeDYAPI) CollectedMixes() dy.Pager[dy.CollectedMix] { return nil }
 func (f *fakeDYAPI) MixVideos(string) dy.Pager[dy.Video]       { return slicePager(nil, nil) }
 func (f *fakeDYAPI) MusicInfo(string) (dy.Music, int64, error) { return f.music, 240316, f.musicErr }
-func (f *fakeDYAPI) MusicVideos(string) dy.Pager[dy.Video]     { return slicePager(f.musicPages, nil) }
+func (f *fakeDYAPI) MusicVideos(string) dy.Pager[dy.Video] {
+	next := slicePager(f.musicPages, nil)
+	return func() ([]dy.Video, error) { f.musicReads++; return next() }
+}
+func (f *fakeDYAPI) Related(id string) dy.Pager[dy.Video] { return slicePager(f.relatedPages[id], nil) }
 
 func (f *fakeDYAPI) Collected() dy.Pager[dy.Video] {
 	return slicePager(f.collectedPages, f.collectedErr)
@@ -461,6 +476,18 @@ func (f *fakeDYAPI) WatchLater() dy.Pager[dy.Video] {
 
 func (f *fakeDYAPI) MyPosts(secUID string) dy.Pager[dy.Video] {
 	return slicePager(f.myPostPages[secUID], f.myPostErr)
+}
+
+func (f *fakeDYAPI) LiveRoomByID(_ context.Context, roomID, _ string) (dy.Video, error) {
+	if v, ok := f.liveRooms["id:"+roomID]; ok {
+		return v, nil
+	}
+	return dy.Video{}, dy.ErrLiveEnded
+}
+
+func (f *fakeDYAPI) LiveGuests(context.Context, dy.Live) ([]dy.LiveGuest, error) {
+	f.guestCalls++
+	return f.liveGuests, nil
 }
 
 func (f *fakeDYAPI) LiveRoom(_ context.Context, webRID string) (dy.Video, error) {
@@ -506,6 +533,11 @@ func (f *fakeDYAPI) PostsFrom(secUID string, _ int64) dy.Pager[dy.Video] { retur
 
 func (f *fakeDYAPI) PostsNewer(string, int64, int64, int64) func() ([]dy.Video, bool, error) {
 	return func() ([]dy.Video, bool, error) { return nil, false, nil }
+}
+
+func (f *fakeDYAPI) SetCommentLiked(videoID, cid string, reply, on bool) error {
+	f.commentLikes = append(f.commentLikes, fmt.Sprint(videoID, " ", cid, " reply=", reply, " on=", on))
+	return f.commentLikeErr
 }
 
 func (f *fakeDYAPI) SetFollowed(uid, secUID string, on bool) (int, error) {
@@ -974,16 +1006,24 @@ func (f *tracingDYAPI) FollowLive() ([]dy.Video, error)           { return nil, 
 func (f *tracingDYAPI) History() dy.Pager[dy.Video]               { return slicePager(nil, nil) }
 func (f *tracingDYAPI) Self() (dy.User, error)                    { return dy.User{}, errors.New("unused") }
 func (f *tracingDYAPI) Following(string) dy.Pager[dy.User]        { return sliceUserPager(nil, nil) }
+func (f *tracingDYAPI) Followers(string) dy.Pager[dy.User]        { return sliceUserPager(nil, nil) }
 func (f *tracingDYAPI) Liked(string) dy.Pager[dy.Video]           { return slicePager(nil, nil) }
 func (f *tracingDYAPI) CollectedMixes() dy.Pager[dy.CollectedMix] { return nil }
 func (f *tracingDYAPI) MixVideos(string) dy.Pager[dy.Video]       { return slicePager(nil, nil) }
 func (f *tracingDYAPI) MusicInfo(string) (dy.Music, int64, error) { return dy.Music{}, 0, nil }
 func (f *tracingDYAPI) MusicVideos(string) dy.Pager[dy.Video]     { return slicePager(nil, nil) }
+func (f *tracingDYAPI) Related(string) dy.Pager[dy.Video]         { return slicePager(nil, nil) }
 func (f *tracingDYAPI) Collected() dy.Pager[dy.Video]             { return slicePager(nil, nil) }
 func (f *tracingDYAPI) WatchLater() dy.Pager[dy.Video]            { return slicePager(nil, nil) }
 func (f *tracingDYAPI) MyPosts(string) dy.Pager[dy.Video]         { return slicePager(nil, nil) }
 func (f *tracingDYAPI) LiveRoom(context.Context, string) (dy.Video, error) {
 	return dy.Video{}, errors.New("unused")
+}
+func (f *tracingDYAPI) LiveRoomByID(context.Context, string, string) (dy.Video, error) {
+	return dy.Video{}, errors.New("unused")
+}
+func (f *tracingDYAPI) LiveGuests(context.Context, dy.Live) ([]dy.LiveGuest, error) {
+	return nil, errors.New("unused")
 }
 func (f *tracingDYAPI) Profile(string) (dy.User, error)                     { return dy.User{}, errors.New("unused") }
 func (f *tracingDYAPI) Posts(string) dy.Pager[dy.Video]                     { return slicePager(nil, nil) }
@@ -991,6 +1031,7 @@ func (f *tracingDYAPI) PostsFrom(secUID string, _ int64) dy.Pager[dy.Video] { re
 func (f *tracingDYAPI) PostsNewer(string, int64, int64, int64) func() ([]dy.Video, bool, error) {
 	return nil
 }
+func (f *tracingDYAPI) SetCommentLiked(string, string, bool, bool) error { return nil }
 func (f *tracingDYAPI) SetFollowed(string, string, bool) (int, error) {
 	return 0, errors.New("unused")
 }
@@ -1497,6 +1538,55 @@ func TestDouyinQRStageTimeoutStillRunsFallbackStages(t *testing.T) {
 	}
 	if len(calls) != 2 || !strings.HasPrefix(calls[0], "https://creator.douyin.com/") || !strings.HasPrefix(calls[1], "https://sso.douyin.com/") {
 		t.Fatalf("unexpected stage call sequence: %v", calls)
+	}
+}
+
+// #2082: a room the feed previews plays with no chat, guests or history until it is entered.
+func TestDouyinFeedPreviewDoesNotEnterRoom(t *testing.T) {
+	t.Parallel()
+	hls := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n")
+	}))
+	t.Cleanup(hls.Close)
+	v := dy.Video{ID: "live:r1", Desc: "直播", Author: "主播", AuthorID: "sec-live1", Live: &dy.Live{
+		RoomID: "r1", WebRID: "w1", HLS: hls.URL + "/live.m3u8",
+		Streams: []dy.LiveStream{{Name: "蓝光", URL: hls.URL + "/live.m3u8", H264: true}},
+	}}
+	api := &fakeDYAPI{followLive: []dy.Video{v}, followPages: [][]dy.Video{makeDYVideos("f", 1, 1)}, historyPages: [][]dy.Video{makeDYVideos("h", 1, 1)}, liveRooms: map[string]dy.Video{"w1": v}}
+	m := newTestDYMode(t, api, true)
+	hlog, err := hub.OpenLog(filepath.Join(m.e.profileDir, "hub.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hlog.Flush() })
+	m.e.hub = hlog
+	if _, err := m.Feed(t.Context(), FeedQuery{Channel: "follow"}); err != nil {
+		t.Fatal(err)
+	}
+	var req PlayRequest
+	if err := json.Unmarshal([]byte("{\"source\":\"douyin\",\"id\":\"live:w1\",\"livePreview\":true}"), &req); err != nil {
+		t.Fatal(err)
+	}
+	scope := newScope(m.e)
+	t.Cleanup(scope.release)
+	s, err := m.Play(t.Context(), scope, req)
+	if err != nil || !s.IsLive || s.StreamURL == "" {
+		t.Fatalf("preview cannot play: %+v, %v", s, err)
+	}
+	if s.Danmaku.Supported || s.LiveGuestsEndpoint != "" {
+		t.Fatal("preview started room features")
+	}
+	if _, ok := hlog.Get(hub.Douyin, "live:w1"); ok {
+		t.Fatal("preview wrote history")
+	}
+	roomScope := newScope(m.e)
+	t.Cleanup(roomScope.release)
+	room, err := m.Play(t.Context(), roomScope, PlayRequest{Source: ModeDouyin, ID: "live:w1"})
+	if err != nil || !room.Danmaku.Supported || room.LiveGuestsEndpoint == "" {
+		t.Fatalf("explicit entry missing room features: %+v, %v", room, err)
+	}
+	if item, ok := hlog.Get(hub.Douyin, "live:w1"); !ok || !item.Live {
+		t.Fatalf("explicit entry did not record history: %+v", item)
 	}
 }
 
@@ -2143,13 +2233,13 @@ func TestDouyinShortMetadataFields(t *testing.T) {
 		t.Fatalf("a region Douyin did not name: %+v", card.Extra)
 	}
 	v.Place, v.AINotice = "广东", "作者声明：内容由 AI 生成"
-	if card, sess := shortCard(e, ModeDouyin, v), shortSession(e, ModeDouyin, v, true); card.Extra["ipLabel"] != "广东" || sess.PubTime != "2026-12-13" || sess.PublishedAt != created.Unix() || sess.IPLabel != "广东" ||
+	if card, sess := shortCard(e, ModeDouyin, v), shortSession(e, ModeDouyin, v, true); card.Extra["ipLabel"] != "广东" || card.Extra["publishedAt"] != created.Unix() || sess.PubTime != "2026-12-13" || sess.PublishedAt != created.Unix() || sess.IPLabel != "广东" ||
 		card.Extra["aiNotice"] != v.AINotice || sess.AINotice != v.AINotice {
 		t.Fatalf("posted: card %+v, session %q %q", card.Extra, sess.PubTime, sess.IPLabel)
 	}
 	undated := v
 	undated.Created = time.Unix(0, 0) // what create_time 0 parses to
-	if card, sess := shortCard(e, ModeDouyin, undated), shortSession(e, ModeDouyin, undated, true); card.Extra["pubTime"] != nil || sess.PubTime != "" || sess.PublishedAt != 0 {
+	if card, sess := shortCard(e, ModeDouyin, undated), shortSession(e, ModeDouyin, undated, true); card.Extra["pubTime"] != nil || card.Extra["publishedAt"] != nil || sess.PubTime != "" || sess.PublishedAt != 0 {
 		t.Fatalf("no time dated %v, %q", card.Extra["pubTime"], sess.PubTime)
 	}
 	act := shortActions(v, true)

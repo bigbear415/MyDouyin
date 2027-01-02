@@ -56,8 +56,8 @@ func (t *tvboxMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
 	ri, ei, pos := tvbox.PickDefaultRoute(d.Routes, ""), 0, 0
 	if h, ok := t.store.LookupHistory(site.Key, vodID); ok {
 		ri = tvbox.PickDefaultRoute(d.Routes, h.RouteFlag)
-		if ri < len(d.Routes) && h.EpisodeIdx >= 0 && h.EpisodeIdx < len(d.Routes[ri].Episodes) {
-			ei, pos = h.EpisodeIdx, int(h.Position.Seconds())
+		if ri < len(d.Routes) {
+			ei, pos = tvboxResume(d.Routes[ri], h)
 		}
 	}
 	if ri < len(out.Routes) {
@@ -65,6 +65,24 @@ func (t *tvboxMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
 		out.Card.TotalEpisodes = len(out.Routes[ri].Episodes)
 	}
 	return out, nil
+}
+
+func tvboxResume(route tvbox.PlayRoute, h tvbox.HistoryEntry) (int, int) {
+	i := h.EpisodeIdx
+	if tvbox.NetdiskLine(route.Flag) || tvbox.NetdiskLine(h.RouteFlag) {
+		if route.Flag != h.RouteFlag {
+			return 0, 0
+		}
+		// A directory can be re-sorted between visits. Prefer the saved file at
+		// its original index, then look for it by name on the same line.
+		if h.EpisodeName != "" && (i < 0 || i >= len(route.Episodes) || route.Episodes[i].Name != h.EpisodeName) {
+			i = slices.IndexFunc(route.Episodes, func(ep tvbox.Episode) bool { return ep.Name == h.EpisodeName })
+		}
+	}
+	if i < 0 || i >= len(route.Episodes) {
+		return 0, 0
+	}
+	return i, int(h.Position.Seconds())
 }
 
 // vodDetail is site's detail of vodID, kept a while: play asks for it again.
@@ -281,6 +299,17 @@ func (t *tvboxMode) nameRoutes(s *PlaySession, asked string) {
 	}
 }
 
+// engineName reports the engine that returned the final play URL.
+func (t *tvboxMode) engineName(site tvbox.Site, res *tvbox.PlayResult) string {
+	switch {
+	case site.Type != tvbox.SiteSpider || site.IsJSSpider():
+		return ""
+	case res.OnDevice:
+		return "本机解析"
+	}
+	return "伴侣解析"
+}
+
 // playVod plays episode ei of a site's film on line, or on the line last
 // watched.
 func (t *tvboxMode) playVod(ctx context.Context, scope *PlayScope, site tvbox.Site, vodID string, d *tvbox.VodDetail, line string, ei int, quality string, started time.Time) (PlaySession, error) {
@@ -311,7 +340,7 @@ func (t *tvboxMode) playVod(ctx context.Context, scope *PlayScope, site tvbox.Si
 	}
 	v := d.Vod
 	s := PlaySession{
-		ID: tvboxID(site.Key, vodID), Title: v.Title, Subtitle: tvJoin(ep.Name, route.Flag), Author: site.Name,
+		ID: tvboxID(site.Key, vodID), Title: v.Title, Subtitle: tvJoin(ep.Name, route.Flag, t.engineName(site, res)), Author: site.Name,
 		Cover: t.e.ImageURL(ModeTVBox, v.CoverURL), AspectRatio: 16.0 / 9, StreamURL: u, StreamType: tvboxStreamType(u),
 		Headers: map[string]string{}, Qualities: qualities, Episodes: tvboxRoutes([]tvbox.PlayRoute{route})[0].Episodes,
 		CurrentEpisodeIndex: ei, Subtitles: t.subtitles(scope, res), Danmaku: DanmakuInfo{Mode: "vod"},
@@ -320,8 +349,10 @@ func (t *tvboxMode) playVod(ctx context.Context, scope *PlayScope, site tvbox.Si
 	for i, r := range d.Routes {
 		s.Routes = append(s.Routes, RouteRef{ID: "route-" + strconv.Itoa(i), Name: tvFirst(r.Flag, fmt.Sprintf("线路 %d", i+1)), Active: i == ri})
 	}
-	if seen && hist.EpisodeIdx == ei && (hist.Duration == 0 || hist.Position < hist.Duration-15*time.Second) {
-		s.ResumePositionSec = int(hist.Position.Seconds())
+	if seen && (hist.Duration == 0 || hist.Position < hist.Duration-15*time.Second) {
+		if index, pos := tvboxResume(route, hist); index == ei {
+			s.ResumePositionSec = pos
+		}
 	}
 	rule := t.store.GetSkipRule(site.Key, vodID)
 	s.CanSetSkip, s.SkipIntroSec, s.SkipOutroSec = true, rule.IntroSec, rule.OutroSec

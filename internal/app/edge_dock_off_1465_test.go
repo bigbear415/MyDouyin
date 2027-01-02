@@ -44,12 +44,10 @@ func TestEdgeDockTurnedOffInSettings(t *testing.T) {
 	a.openSettings(settingsLook)
 	tt.SetSize(1280, 900)
 	tt.Frame()
-	tt.Wheel(800, 600, 0, 260)
+	tt.Wheel(800, 600, 0, 330)
 	settleEdge(tt)
 	saveShot(t, tt, "1465-settings")
-	if err := tt.Click("左边缘弹出平台菜单开关"); err != nil {
-		t.Fatal(err)
-	}
+	clickScrolled(t, tt, "左边缘弹出平台菜单开关")
 	a.settingsOpen = false
 	tt.Frame()
 	edgeOut(tt)

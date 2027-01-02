@@ -188,13 +188,22 @@ func (a *app) biliView(c *ui.Context) {
 	root.Children(func() {
 		a.mainVideo.background(c, pal.bg)
 		if a.theater && (a.biliPlaying() || a.biliLivePlaying()) {
-			ui.Row(c.Key("bili-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
+			player := func() {
 				if a.biliLivePlaying() {
 					a.biliLivePlayerView(c, b, b.top())
 				} else {
 					a.biliPlayerView(c, b, b.top())
 				}
-			})
+			}
+			if a.biliKeepsTopBar() {
+				a.topRight(c)
+				ui.Column(c.Key("bili-theater-shell")).Fill().Children(func() {
+					a.biliTopBar(c, b)
+					ui.Row(c.Key("bili-theater-row")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(player)
+				})
+			} else {
+				ui.Row(c.Key("bili-theater-row")).Fill().AlignItems(ui.Stretch).Children(player)
+			}
 			a.biliDock(c, b, winH) // at the left edge (#890)
 			a.biliDownloadPickerDialog(c)
 			return
@@ -259,15 +268,18 @@ func (a *app) biliView(c *ui.Context) {
 				})
 			}
 		} else {
+			immersive := a.biliImmersivePage() // its top bar kept (#1957): the page has no dock still
 			if b.player != nil {
 				b.player.immTopAt = time.Time{}
 			}
 			a.topRight(c)
 			ui.Column(c.Key("bili-shell")).Fill().Children(func() {
 				a.biliTopBar(c, b)
-				ui.Column(c.Key("bili-main-body")).Grow(1).MinHeight(0).PaddingStart(a.pageLeft()).Children(renderMainBody)
+				ui.Column(c.Key("bili-main-body")).Grow(1).MinHeight(0).PaddingStart(onOff(immersive, 0, a.pageLeft())).Children(renderMainBody)
 			})
-			a.biliDock(c, b, winH)
+			if !immersive {
+				a.biliDock(c, b, winH)
+			}
 			a.renderDockBackToTop(c)
 			if a.biliMultiWindow() && a.biliHasWindows() && !a.biliPlaying() && !a.biliLivePlaying() {
 				a.biliWindowManager(c, b.windows)
@@ -422,22 +434,34 @@ func (a *app) biliTopBar(c *ui.Context, b *biliApp) {
 	ui.Row(c.Key("bili-topbar")).Height(topBarHeight).Padding(0, 8, 0, brandBarLeft()).Gap(4).AlignItems(ui.Center).DragWindow().Children(func() {
 		a.topLeft(c, "bili-top-left", func() {
 			if top := b.top(); top != nil {
-				if iconButton(c.Key("bili-back"), iconBack, 18, pal.muted, "返回").Clicked() {
-					a.biliPop()
+				// Kept over 网页全屏 (#1957), it stands in for the stage's own strip.
+				if iconButton(c.Key("bili-back"), iconBack, 18, pal.muted, onOff(a.theater, "退出网页全屏", "返回")).Clicked() {
+					if a.theater {
+						a.setFullScreen(false)
+					} else {
+						a.biliPop()
+					}
 				}
 				if top.kind == biliPagePlayer {
-					if !a.commentsBelow {
+					if !a.commentsBelow && !a.theater {
 						a.biliWatchLayoutToggle(c)
 					}
-					// The title stays up here in 沉浸, the side panel open on any tab (#295).
-					if a.biliImmersiveWatch() && !a.commentsBelow && b.player != nil {
-						ui.Text(c, tl(biliFirstNonEmpty(b.player.video.Title, b.player.video.BVID))).FontSize(14).FontWeight(boldWeight(600)).
-							TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
+					// The title stays up here in 沉浸, the side panel open on any tab (#295),
+					// as long as topLeft has the room: the search field gives way (#2053).
+					if (a.theater || a.biliImmersiveWatch() && !a.commentsBelow) && b.player != nil {
+						ui.Text(c, tl(biliFirstNonEmpty(b.player.video.Title, b.player.video.BVID))).FontSize(13).FontWeight(500).
+							TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0)
 					}
 				} else { // non-player sub-pages show their title in the top bar
 					ui.Text(c, tl(top.title)).FontSize(15).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
 				}
 			} else {
+				// The pages the top bar's own entries open have a way back (#2054).
+				if b.root == biliRootDynamic || b.root == biliRootMine {
+					if iconButton(c.Key("bili-home"), iconBack, 18, pal.muted, "返回首页").Clicked() {
+						a.biliSelectRoot(biliRootHome)
+					}
+				}
 				a.brandSwitcher(c)
 			}
 		})
@@ -692,7 +716,7 @@ func (a *app) biliErrorBanner(c *ui.Context, key, msg string, onRetry func()) {
 	}
 	ui.Row(c.Key("bili-err:"+key)).Padding(14, 16).Gap(12).Radius(10).AlignItems(ui.Center).
 		Background(pal.raised).Border(1, pal.accent.Alpha(0.32)).Children(func() {
-		ui.Text(c, tl(msg)).FontSize(13).TextColor(pal.text).MaxLines(2).Grow(1).Shrink(1).MinWidth(0)
+		ui.Text(c, tl(msg)).FontSize(13).TextColor(pal.text).MaxLines(5).Grow(1).Shrink(1).MinWidth(0)
 		if ui.Button(c.Key("bili-retry:"+key), tl("重试")).Clicked() && onRetry != nil {
 			onRetry()
 		}
@@ -1810,8 +1834,8 @@ func biliCount(n int64) string {
 	if n < 0 {
 		n = 0
 	}
-	if uiEnglish.Load() {
-		return countEnglish(n)
+	if latinUI() {
+		return compactCount(n)
 	}
 	if n >= 100000000 {
 		return fmt.Sprintf("%.1f亿", float64(n)/1e8)

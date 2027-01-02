@@ -322,6 +322,14 @@ func (a *app) liveHallGrid(c *ui.Context, l *liveApp) {
 	}).Grow(1).Padding(4, 0, 0, 0)
 }
 
+// liveAdultBadge marks a 19+ room before its name, as the platforms do (#2005).
+func liveAdultBadge(c *ui.Context) {
+	ui.Row(c).Height(15).PaddingX(4).Radius(4).Shrink(0).AlignItems(ui.Center).Background(ui.Hex("#c2413b").Alpha(0.14)).
+		Border(1, ui.Hex("#c2413b").Alpha(0.38)).Children(func() {
+		rawText(c, "19+").FontSize(9.5).FontWeight(boldWeight(700)).TextColor(onOff(pal.dark, ui.Hex("#f0918b"), ui.Hex("#b3362f"))).SingleLine()
+	})
+}
+
 // liveHallRoom is a room's card: its picture with the viewers in the corner,
 // then who is on air and with what.
 func (a *app) liveHallRoom(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
@@ -344,7 +352,8 @@ func (a *app) liveHallRoom(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 		}
 		cover := ui.ButtonBase(c.Key("cover")).AspectRatio(16.0/9.0).Radius(10).Clip().FocusRing(false).Background(pal.well).
 			Border(onOff(playing, float32(2), 1), onOff(playing, pal.accent, onOff(hovered, pal.cardHoverBd, pal.cardBorder))).
-			Label(rawStr(room.Name)).Drag(room).ContextMenu(a.liveRoomMenu(room))
+			Label(rawStr(room.Name)).Drag(room)
+		liveMenu(cover, a.liveRoomMenu(room))
 		a.browserCardInput(cover, openInTab)
 		cover.Children(func() {
 			url := rm.Cover
@@ -377,13 +386,19 @@ func (a *app) liveHallRoom(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 		open(cover)
 		ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
 			info := ui.ButtonBase(c.Key("info")).Row().Grow(1).MinWidth(0).Gap(9).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
-				Label(rawStr(firstNonEmptyStr(rm.Title, rm.Anchor))).ContextMenu(a.liveRoomMenu(room))
-			a.browserCardGesture(info, openInTab)
+				Label(rawStr(firstNonEmptyStr(rm.Title, rm.Anchor)))
+			liveMenu(info, a.liveRoomMenu(room))
+			a.browserCardInput(info, openInTab)
 			info.Children(func() {
 				liveAnchorFace(c, l, rm.Platform, rm.Avatar, 34, true, false)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					rawText(c, firstNonEmptyStr(rm.Title, rm.Anchor)).FontSize(13).FontWeight(boldWeight(700)).
-						TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine()
+					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+						if rm.Adult {
+							liveAdultBadge(c)
+						}
+						rawText(c, firstNonEmptyStr(rm.Title, rm.Anchor)).FontSize(13).FontWeight(boldWeight(700)).
+							TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine().Shrink(1).MinWidth(0)
+					})
 					rawText(c, rm.Anchor).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				})
 			})

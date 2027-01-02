@@ -33,11 +33,13 @@ extension Error {
 enum BackupFile: CaseIterable, Sendable {
     case liveFollows
     case hongguoTrack
+    case settings
 
     var title: String {
         switch self {
         case .liveFollows: return "直播订阅"
         case .hongguoTrack: return "红果追剧"
+        case .settings: return "设置"
         }
     }
 
@@ -46,6 +48,7 @@ enum BackupFile: CaseIterable, Sendable {
         switch self {
         case .liveFollows: return "MyLive-follows"
         case .hongguoTrack: return "MyHongguo-track"
+        case .settings: return "mydouyin-settings"
         }
     }
 
@@ -53,6 +56,7 @@ enum BackupFile: CaseIterable, Sendable {
         switch self {
         case .liveFollows: return ["live", "follows", "backup"]
         case .hongguoTrack: return ["hongguo", "backup"]
+        case .settings: return ["backup", "settings"]
         }
     }
 }
@@ -103,6 +107,9 @@ final class CoreClient: Sendable {
         let configuration = base
         configuration.connectionProxyDictionary = [:]
         configuration.timeoutIntervalForRequest = 45
+        // By default six at a time, and the rest wait with their timeout running: a few slow sites held up
+        // every tap, 抖音's friends to share with among them (#1962). The core itself takes them all.
+        configuration.httpMaximumConnectionsPerHost = 32
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
@@ -215,9 +222,9 @@ final class CoreClient: Sendable {
     }
 
     /// Likes or unlikes comment `commentId` under `id`.
-    func likeComment(mode: ModeID, id: String, commentId: String, like: Bool) async throws -> CoreCommentLikeResult {
+    func likeComment(mode: ModeID, id: String, commentId: String, like: Bool, reply: Bool = false) async throws -> CoreCommentLikeResult {
         try await send("POST", ["modes", mode.rawValue, "comments", "like"], body: CoreCommentLikeRequest(
-            id: id, commentId: commentId, like: like
+            id: id, commentId: commentId, like: like, reply: reply
         ))
     }
 
@@ -256,8 +263,10 @@ final class CoreClient: Sendable {
 
     // MARK: - Plugins
 
-    func pluginMarket() async throws -> [CorePluginMarketItem] {
-        try await (get(["plugins", "market"]) as CorePluginMarketResponse).plugins
+    /// The market's plugins; without `remote`, as the core last read them, which waits for no site. What is
+    /// installed is current either way.
+    func pluginMarket(remote: Bool = true) async throws -> [CorePluginMarketItem] {
+        try await (get(["plugins", "market"], query: remote ? [:] : ["remote": "false"]) as CorePluginMarketResponse).plugins
     }
 
     /// Installs the market's plugin, or updates it when installed.
@@ -346,6 +355,18 @@ final class CoreClient: Sendable {
         }
         let page: CoreDanmakuPage = try decode(try await execute(request(url, method: "GET")))
         return page.items
+    }
+
+    func sendLiveComment(id: String, text: String) async throws -> CoreDanmakuItem {
+        struct Response: Decodable { let item: CoreDanmakuItem }
+        let result: Response = try await send("POST", ["live", "comment"], body: ["source": "douyin", "id": id, "text": text])
+        return result.item
+    }
+
+    /// Who is on mic in a live room, from its session's `liveGuestsEndpoint` (#1973).
+    func liveGuests(endpoint: String) async throws -> [CoreLiveGuest] {
+        let page: CoreLiveGuestsResponse = try decode(try await execute(request(try resolve(endpoint), method: "GET")))
+        return page.guests
     }
 
     func subtitleText(url: String) async throws -> String {
@@ -608,6 +629,15 @@ final class CoreClient: Sendable {
         return try decode(try await execute(upload))
     }
 
+    func exportSettings(theme: String) async throws -> Data {
+        let json: String = try await send("POST", BackupFile.settings.path + ["export"], body: ["theme": theme])
+        return Data(json.utf8)
+    }
+
+    func importSettings(_ data: Data) async throws -> CoreSettings {
+        try await send("POST", BackupFile.settings.path + ["import"], body: ["data": String(decoding: data, as: UTF8.self)])
+    }
+
     func exportBackup(_ file: BackupFile) async throws -> Data {
         try await execute(request(try url(file.path), method: "GET"))
     }
@@ -678,6 +708,10 @@ final class CoreClient: Sendable {
     }
 
     // MARK: - Accounts
+
+    func me(mode: ModeID) async throws -> CoreMyProfile {
+        try await get(["modes", mode.rawValue, "me"])
+    }
 
     func authStatus() async throws -> CoreAuthStatus {
         try await get(["auth", "status"])

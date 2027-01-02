@@ -10,7 +10,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -142,7 +141,7 @@ class PhoneOverlay1032UiTest {
     private fun phase(vm: AppViewModel) = (vm.remote as? RemoteState.ShortFeed)?.phase
 
     /** The brightest red in [node]'s pixels: white icons at full strength are near 255, faded ones far below. */
-    private fun brightest(node: SemanticsNodeInteraction): Int = node.captureToImage().toPixelMap().let { map ->
+    private fun brightest(node: SemanticsNodeInteraction): Int = node.capturePixels().toPixelMap().let { map ->
         var max = 0
         for (x in 0 until map.width) for (y in 0 until map.height) max = maxOf(max, (map[x, y].red * 255).toInt())
         max
@@ -305,6 +304,19 @@ class PhoneOverlay1032UiTest {
         assertEquals("右下、左上、右上 never liked", 0, likes())
         doubleTapAt(0.2f, 0.62f)
         core.await { likes() == 1 }
+    }
+
+    /** #1980: 显示顶部快捷按钮 off leaves the full-screen feed's back key alone at the top. */
+    @Test fun withoutTheTopKeysOnlyBackIsLeft() {
+        val vm = pushed()
+        compose.onNodeWithText("横屏").assertExists()
+        compose.saveUiCapture("1980-android-top")
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(topKeysShown = false) } }
+        compose.idleMain()
+        listOf("横屏", "方向").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.idleMain()
+        assertTrue(vm.remote !is RemoteState.ShortFeed)
     }
 
     @Test fun boundHoldsRunTheirActionInsteadOf2x() {

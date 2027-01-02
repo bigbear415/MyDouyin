@@ -28,6 +28,7 @@ import (
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/text/encoding/simplifiedchinese"
 
+	lan "douyin/internal/companion"
 	"douyin/internal/netproxy"
 )
 
@@ -247,6 +248,9 @@ func (t relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	out := req.Clone(req.Context())
 	out.URL, out.Host = u, ""
 	resp, err := t.next.RoundTrip(out)
+	if (err != nil && req.Context().Err() == nil) || (resp != nil && resp.StatusCode == http.StatusBadGateway) {
+		t.c.companion().relayFailed(req.URL.Port())
+	}
 	if resp != nil {
 		resp.Request = req
 	}
@@ -284,6 +288,35 @@ type mediaRoundTripper struct {
 }
 
 func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := m.send(req)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if err := lan.RefuseEmptyRange(resp); err != nil {
+		return nil, fmt.Errorf("tvbox: %s: %w", req.URL.Host, err)
+	}
+	return resp, nil
+}
+
+func (m *mediaRoundTripper) proxyRequest(req *http.Request) (*http.Response, error) {
+	if !m.proxyFirst {
+		return m.c.mediaProxyTr.RoundTrip(req)
+	}
+	// Leave half the live probe's 8s idle budget for direct access. Stop
+	// the timer at headers so a continuous stream can play indefinitely.
+	ctx, cancel := context.WithCancel(req.Context())
+	timer := time.AfterFunc(4*time.Second, cancel)
+	resp, err := m.c.mediaProxyTr.RoundTrip(req.Clone(ctx))
+	timer.Stop()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &releaseOnClose{ReadCloser: resp.Body, release: cancel}
+	return resp, nil
+}
+
+func (m *mediaRoundTripper) send(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return m.c.directTr.RoundTrip(req)
 	}
@@ -294,7 +327,7 @@ func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	if isLoopbackHost(req.URL.Hostname()) {
 		// Streams proxied by the T3 engine keep it from idling out.
-		if release := m.c.companion().holdForMedia(req.URL.Host); release != nil {
+		if release := m.c.HoldForMedia(req.URL.Host); release != nil {
 			resp, err := m.c.directTr.RoundTrip(req)
 			if err != nil {
 				release()
@@ -313,7 +346,7 @@ func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	host := req.URL.Host
 	if m.proxyFirst || m.c.prefersProxy(host) {
-		resp, err := m.c.mediaProxyTr.RoundTrip(req)
+		resp, err := m.proxyRequest(req)
 		if err == nil && (resp == nil || resp.StatusCode < 400) {
 			return resp, err
 		}
@@ -1113,7 +1146,7 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 			select {
 			case sem <- struct{}{}:
 				timeout := defaultSiteTimeout
-				if s.Type == SiteSpider && android != nil && !android.online() {
+				if s.Type == SiteSpider && android != nil && DexSpider(s.API, s.Jar) {
 					timeout = androidSearchLimit
 				}
 				if s.Timeout > 0 {
@@ -1201,6 +1234,7 @@ func PickDefaultRoute(routes []PlayRoute, wantFlag string) int {
 
 func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*PlayResult, error) {
 	var res *PlayResult
+	onDevice := false
 	switch site.Type {
 	case SiteT4, SiteSpider:
 		var data []byte
@@ -1208,13 +1242,17 @@ func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*Play
 		if site.Type == SiteT4 {
 			data, err = c.t4Call(ctx, site, url.Values{"play": {epURL}, "flag": {flag}})
 		} else {
-			data, err = c.spiderCall(ctx, site, "playerContent", map[string]string{"flag": flag, "id": epURL})
+			data, onDevice, err = c.spiderCallOn(ctx, site, "playerContent", map[string]string{"flag": flag, "id": epURL})
 		}
 		if err != nil {
 			return nil, err
 		}
 		if res, err = parsePlay(site, data); err != nil {
 			return nil, err
+		}
+		if site.Type == SiteSpider {
+			res.OnDevice = onDevice
+			c.companion().notePorts(site, res)
 		}
 	case SiteCMSJSON, SiteCMSXML:
 		res = &PlayResult{URL: epURL, Headers: mergeHeaders(site.Headers, nil), PlayURL: site.PlayURL}
@@ -1235,7 +1273,7 @@ func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*Play
 		var kept []PlayStream
 		var firstErr error
 		for _, st := range res.Streams {
-			u, hdrs, err := c.resolvePlayStreamURL(ctx, st.URL, res.Headers)
+			u, hdrs, err := c.resolvePlayStreamURL(ctx, st.URL, res.Headers, onDevice)
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -1257,7 +1295,7 @@ func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*Play
 		res.Streams = kept
 		res.URL = kept[0].URL
 	} else {
-		u, hdrs, err := c.resolvePlayStreamURL(ctx, res.URL, res.Headers)
+		u, hdrs, err := c.resolvePlayStreamURL(ctx, res.URL, res.Headers, onDevice)
 		if err != nil {
 			return nil, err
 		}
@@ -1293,9 +1331,9 @@ func ucGuestHeaders(raw string, headers map[string]string) map[string]string {
 // the Go accelerator's 5266), resolves PG's type=dwnz control protocol into its
 // real direct media URL and headers, strips TVBox inline @Header= suffixes, and
 // percent-encodes unsafe path/query bytes.
-func (c *Client) resolvePlayStreamURL(ctx context.Context, rawURL string, baseHeaders map[string]string) (string, map[string]string, error) {
+func (c *Client) resolvePlayStreamURL(ctx context.Context, rawURL string, baseHeaders map[string]string, onDevice bool) (string, map[string]string, error) {
 	u := unwrapLocalProxyURL(strings.TrimSpace(rawURL))
-	if link, hdrs, ok := goProxyLink(u); ok && !c.companion().runsGoProxy() {
+	if link, hdrs, ok := goProxyLink(u); ok && !onDevice {
 		return safeMediaURL(link), hdrs, nil
 	}
 	u, inline := splitTVBoxImageURL(u)

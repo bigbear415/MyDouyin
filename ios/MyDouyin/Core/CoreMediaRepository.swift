@@ -41,7 +41,7 @@ protocol AsyncMediaRepository: Sendable {
     func commentReplies(for card: MediaCard, episodeId: String?, parentId: String, cursor: String) async throws -> PagedCommentResult
     /// Posts on the card, or replies under root comment `replyId` (answering its reply `replyToReplyId`).
     func postComment(on card: MediaCard, episodeId: String?, text: String, replyId: String?, replyToReplyId: String?) async throws -> CommentItem
-    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool) async throws
+    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool, reply: Bool) async throws
     /// The comment emote panel of `card`'s site; empty when it has none.
     func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem]
     /// An empty `itemId` opens where the book was left.
@@ -50,7 +50,7 @@ protocol AsyncMediaRepository: Sendable {
     func search(query: String, mode: ModeID?, cursor: String) async throws -> [SearchSectionData]
     func hotKeywords(for mode: ModeID) async throws -> [String]
     func history(limit: Int) async throws -> [MediaCard]
-    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, wantQuality: String, audioQuality: String, audioTrack: String, keepLive: Bool) async throws -> PlaySessionData
+    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, wantQuality: String, audioQuality: String, audioTrack: String, keepLive: Bool, livePreview: Bool) async throws -> PlaySessionData
     func tvboxSources() async throws -> [TvboxSourceItem]
     func liveGroups() async throws -> [LiveGroupItem]
     func diskList(sourceId: String, path: String) async throws -> [DiskEntryItem]
@@ -77,6 +77,14 @@ extension AsyncMediaRepository {
 
     func shareDouyinVideo(videoId: String, to friend: DouyinShareFriendItem, note: String) async throws -> DouyinShareSendResult {
         DouyinShareSendResult(ok: true, unconfirmed: false, noteError: "", message: "")
+    }
+}
+
+extension CoreFilterGroup {
+    var item: FilterGroupItem {
+        FilterGroupItem(key: key, label: label, options: options.map {
+            FilterOptionItem(value: $0.value, label: $0.label)
+        })
     }
 }
 
@@ -165,10 +173,10 @@ final class CoreMediaRepository: AsyncMediaRepository {
         return commentItem(posted, source: source)
     }
 
-    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool) async throws {
+    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool, reply: Bool) async throws {
         let source = card.source
         _ = try await client.likeComment(
-            mode: source, id: Self.commentTargetId(for: card, episodeId: episodeId), commentId: commentId, like: like
+            mode: source, id: Self.commentTargetId(for: card, episodeId: episodeId), commentId: commentId, like: like, reply: reply
         )
     }
 
@@ -338,13 +346,14 @@ final class CoreMediaRepository: AsyncMediaRepository {
         wantQuality: String = "",
         audioQuality: String = "",
         audioTrack: String = "",
-        keepLive: Bool = false
+        keepLive: Bool = false,
+        livePreview: Bool = false
     ) async throws -> PlaySessionData {
         let wire = wireCard(card)
         let request = CorePlayRequest(
             source: wire.source, id: card.id, routeId: routeId, episodeIndex: episodeIndex,
             episodeId: episodeId, quality: quality, wantQuality: wantQuality, audioQuality: audioQuality, audioTrack: audioTrack, extra: card.extra,
-            keepLive: keepLive ? true : nil
+            keepLive: keepLive ? true : nil, livePreview: livePreview ? true : nil
         )
         return playSession(try await client.play(request: request))
     }
@@ -611,11 +620,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     func feedResult(_ page: CoreFeedPage, mode: ModeID, channelId: String) -> PagedFeedResult {
-        let filters = page.filters.map { group in
-            FilterGroupItem(key: group.key, label: group.label, options: group.options.map {
-                FilterOptionItem(value: $0.value, label: $0.label)
-            })
-        }
+        let filters = page.filters.map(\.item)
         let shelves = page.shelves.map { shelf in
             let items = shelf.items.map(card)
             return MediaShelf(
@@ -869,7 +874,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     func commentResult(_ page: CoreCommentPage, source: ModeID) -> PagedCommentResult {
         PagedCommentResult(
             items: page.items.map { commentItem($0, source: source) },
-            nextCursor: page.nextCursor, hasMore: page.hasMore, canPost: page.canPost,
+            nextCursor: page.nextCursor, hasMore: page.hasMore, canPost: page.canPost, canLike: page.canLike, likeHint: page.likeHint,
             totalCount: Int(clamping: page.total), searchWord: page.searchWord
         )
     }
@@ -1012,7 +1017,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             commentCountText: MediaFormat.compactCount(Int(clamping: wire.actions.commentCount)), publishedText: wire.pubTime,
             artworkMood: Self.mood(seed: source + "/" + wire.id), artworkMonogram: Self.monogram(wire.title),
             coverURL: client.imageURL(for: wire.cover, source: source),
-            extra: ["ipLabel": wire.ipLabel, "aiNotice": wire.aiNotice].filter { !$0.value.isEmpty }.mapValues { .string($0) },
+            extra: ["ipLabel": wire.ipLabel, "aiNotice": wire.aiNotice].filter { !$0.value.isEmpty }.mapValues { .string($0) }
+                .merging(wire.publishedAt > 0 ? ["publishedAt": .int(wire.publishedAt)] : [:]) { $1 },
             authorAvatarURL: client.imageURL(for: wire.authorAvatar, source: source)
         )
         let options = { (list: [CoreQuality]) in list.map { PlayOptionItem(id: $0.id, label: $0.label, active: $0.active) } }
@@ -1067,7 +1073,9 @@ final class CoreMediaRepository: AsyncMediaRepository {
             ),
             nextCard: wire.nextCard.map(card),
             photoURLs: wire.photos.compactMap { client.tokenizedURL($0.url) },
-            skipSegments: wire.skipSegments
+            skipSegments: wire.skipSegments,
+            webURL: wire.webUrl, authorURL: wire.authorUrl, streamHost: wire.streamHost, streamProtocol: wire.streamProtocol,
+            liveGuestsEndpoint: wire.liveGuestsEndpoint
         )
     }
 
@@ -1162,6 +1170,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
 
     private static let scaleIDs: [(VideoScaleOption, String)] = [
         (.fitCenter, "fit_center"), (.fitTop, "fit_top"), (.cropZoom, "crop_zoom"), (.stretchFill, "stretch_fill"),
+        (.douyin, "douyin_fill"),
     ]
 
     /// The core's five Bilibili audio tiers (internal/bili audioTiers) with their settings-page labels.
@@ -1182,6 +1191,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         app.defaultMode = core.defaultMode.rawValue.isEmpty ? local.defaultMode : core.defaultMode
         app.autoplayNext = core.autoNext
         app.autoNextShuffle = core.autoNextShuffle
+        app.douyinLoopSingle = core.douyinLoopSingle
         app.skipIntroOutro = core.skipIntroOutro
         app.loudnessNorm = core.loudnessNorm
         app.defaultSpeed = Float(core.defaultSpeed)
@@ -1233,6 +1243,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
         core.defaultMode = app.defaultMode
         core.autoNext = app.autoplayNext
         core.autoNextShuffle = app.autoNextShuffle
+        core.douyinLoopSingle = app.douyinLoopSingle
+        if app.douyinLoopSingle, !base.douyinLoopSingle { core.douyinPauseAtEnd = false }
         core.skipIntroOutro = app.skipIntroOutro
         core.loudnessNorm = app.loudnessNorm
         core.defaultSpeed = keep(base.defaultSpeed, app.defaultSpeed)

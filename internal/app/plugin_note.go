@@ -585,7 +585,12 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 			}
 		})
 
-		ui.Scroll(c.Key(key+"-scroll")).Grow(1).MinHeight(0).Padding(0, 20, 16, 20).Gap(10).Children(func() {
+		list := ui.Scroll(c.Key(key+"-scroll")).Grow(1).MinHeight(0).Padding(0, 20, 16, 20).Gap(10)
+		if cm != nil {
+			list.TrackScroll(&cm.scroll)
+			a.scrollables.commentScroll = &cm.scroll
+		}
+		list.Children(func() {
 			title := card.Title
 			desc := card.Description
 			if detail != nil {
@@ -680,6 +685,7 @@ func (a *app) pluginNoteCommentPics(c *ui.Context, p *pluginApp, key string, it 
 			})
 			if b.Clicked() && !retryPicture(p.img, picKey) {
 				a.openPicViewer(p.img, pics, i)
+				a.picViewer.commentID = it.ID
 				if pluginIsFeed(p) {
 					a.picViewer.fullEdge = photoEdge
 					a.picViewer.readable = true

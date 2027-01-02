@@ -40,6 +40,8 @@ final class SettingsViewController: UIViewController {
         case ambientGlow
         case shortVideoScale
         case shortCaption
+        case shortTopKeys
+        case shortProgress
         case hongguoProgress
     }
 
@@ -49,7 +51,10 @@ final class SettingsViewController: UIViewController {
     private enum PlaybackRow: Int, CaseIterable {
         case defaultSpeed
         case defaultQuality
+        case pauseIcon
         case autoplayNext
+        case dramaAutoplayNext
+        case douyinLoopSingle
         case autoNextShuffle
         case skipIntroOutro
         case loudnessNorm
@@ -62,6 +67,8 @@ final class SettingsViewController: UIViewController {
         case visibilityAndGroups
         case accountsAndProxy
         case pluginMarket
+        case hotSearch
+        case searchScope
     }
 
     private enum AboutRow: Int, CaseIterable {
@@ -380,7 +387,7 @@ final class SettingsViewController: UIViewController {
     private func presentVideoScalePicker(from indexPath: IndexPath) {
         let sheet = UIAlertController(
             title: "短视频画面缩放",
-            message: "调整抖音与 TikTok 视频的默认填充方式。铺满裁剪只用于竖屏视频，横屏视频仍完整显示",
+            message: "调整抖音与 TikTok 视频的默认填充方式。铺满裁剪只用于竖屏视频，横屏视频仍完整显示。抖音同款从屏幕顶部铺到底栏，两侧略有裁切",
             preferredStyle: .actionSheet
         )
         for option in VideoScaleOption.allCases {
@@ -424,6 +431,22 @@ final class SettingsViewController: UIViewController {
             let isSelected = store.settings.defaultQuality == quality
             sheet.addAction(UIAlertAction(title: isSelected ? "\(quality.title) ✓" : quality.title, style: .default) { [weak self] _ in
                 self?.store.settings.defaultQuality = quality
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchorPopover(sheet, to: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func presentSearchScopePicker(from indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: "搜索默认范围",
+            message: "从其他页面点底部「搜索」时先搜哪里。进去后可以在搜索框下面随时切换",
+            preferredStyle: .actionSheet
+        )
+        for scope in SearchScope.allCases {
+            sheet.addAction(UIAlertAction(title: store.settings.searchScope == scope ? "\(scope.title) ✓" : scope.title, style: .default) { [weak self] _ in
+                self?.store.settings.searchScope = scope
             })
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -490,7 +513,7 @@ final class SettingsViewController: UIViewController {
         外观主题: \(s.appearance.label) | 竖屏氛围光: \(s.oledAmbientGlow ? "开" : "关")
         当前平台: \(store.activeMode.label) (\(store.activeMode.rawValue)) | 默认启动: \(store.launchMode.label) · \(launchPageTitle(for: store.launchMode))
         平台可见: \(visibleCount)/\(allModes.count) | 新增默认隐藏: \(s.newModesDisabled ? "是" : "否")
-        播放偏好: \(formattedSpeed(s.defaultSpeed)) | 连播:\(s.autoplayNext ? "开" : "关") | 跳片头:\(s.skipIntroOutro ? "开" : "关") | 响度均衡:\(s.loudnessNorm ? "开" : "关") | 定时:\(formattedSleepTimer(s.sleepTimerMinutes))
+        播放偏好: \(formattedSpeed(s.defaultSpeed)) | 连播:\(s.autoplayNext ? "开" : "关") | 红果连播:\(s.dramaAutoplayNext ? "开" : "关") | 抖音单视频循环:\(s.douyinLoopSingle ? "开" : "关") | 跳片头:\(s.skipIntroOutro ? "开" : "关") | 响度均衡:\(s.loudnessNorm ? "开" : "关") | 定时:\(formattedSleepTimer(s.sleepTimerMinutes))
         弹幕字幕: 弹幕\(s.danmakuEnabled ? "开" : "关")(密度\(Int(s.danmakuDensity * 100))%/字号\(Int(s.danmakuFontScale * 100))%/透明\(Int(s.danmakuOpacity * 100))%/区域\(Int(s.danmakuArea * 100))%) | 字幕\(s.subtitlesEnabled ? "开" : "关")(双语:\(s.subtitlesBilingual ? "开" : "关"))
         网络代理: \(s.overseasProxyURL.isEmpty ? "未配置" : s.overseasProxyURL) | TVBox代理:\(s.tvboxUseProxy ? "开" : "关") | TikTok地区:\(s.tiktokRegion)
         已登录平台: \(signedInModes.isEmpty ? "无" : signedInModes)
@@ -600,10 +623,10 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 for: indexPath
             ) as! SettingsValueCell
             cell.configure(
-                symbol: file == .liveFollows ? "dot.radiowaves.left.and.right" : compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play"),
+                symbol: file == .settings ? "gearshape" : file == .liveFollows ? "dot.radiowaves.left.and.right" : compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play"),
                 badgeColor: Theme.accent(for: file == .liveFollows ? .live : .hongguo),
                 title: "\(file.title)导入导出",
-                value: "与桌面端互通",
+                value: file == .settings ? "通用设置和本地偏好" : "与桌面端互通",
                 showsDisclosure: true
             )
             return cell
@@ -709,6 +732,42 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 }
                 return cell
 
+            case .shortTopKeys:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsSwitchCell.reuseId,
+                    for: indexPath
+                ) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "eye.slash",
+                    badgeColor: SettingsPalette.slate,
+                    title: "隐藏短视频顶部按钮",
+                    subtitle: "全屏播放页顶部只留返回，清屏可从分享里开",
+                    isOn: store.settings.hidesShortTopKeys
+                ) { [weak self] isOn in
+                    self?.mutateSettingsWithoutReload {
+                        self?.store.settings.hidesShortTopKeys = isOn
+                    }
+                }
+                return cell
+
+            case .shortProgress:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsSwitchCell.reuseId,
+                    for: indexPath
+                ) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "eye.slash",
+                    badgeColor: SettingsPalette.slate,
+                    title: "隐藏短视频进度条",
+                    subtitle: "作者、标题和按钮移到底部，红果另有开关",
+                    isOn: store.settings.hidesShortProgress
+                ) { [weak self] isOn in
+                    self?.mutateSettingsWithoutReload {
+                        self?.store.settings.hidesShortProgress = isOn
+                    }
+                }
+                return cell
+
             case .hongguoProgress:
                 let cell = tableView.dequeueReusableCell(
                     withIdentifier: SettingsSwitchCell.reuseId,
@@ -782,12 +841,66 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 cell.configure(
                     symbol: "forward.end",
                     badgeColor: SettingsPalette.emerald,
-                    title: "自动连播下一集",
-                    subtitle: "B 站和 YouTube 接着播列表里的下一个视频",
+                    title: "连播（自动播放下一个）",
+                    subtitle: "短视频播完自动划到下一条；长剧、B 站、YouTube 和听书接着播下一个",
                     isOn: store.settings.autoplayNext
                 ) { [weak self] isOn in
                     self?.mutateSettingsWithoutReload {
                         self?.store.settings.autoplayNext = isOn
+                    }
+                }
+                return cell
+
+            case .pauseIcon:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsSwitchCell.reuseId,
+                    for: indexPath
+                ) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "play.fill",
+                    badgeColor: SettingsPalette.cobalt,
+                    title: "暂停时显示居中播放图标",
+                    subtitle: "关闭后短视频、短剧暂停时画面干净，方便截屏；点画面照常继续播放",
+                    isOn: store.settings.showsPauseIcon
+                ) { [weak self] isOn in
+                    self?.mutateSettingsWithoutReload {
+                        self?.store.settings.showsPauseIcon = isOn
+                    }
+                }
+                return cell
+
+            case .dramaAutoplayNext:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsSwitchCell.reuseId,
+                    for: indexPath
+                ) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play"),
+                    badgeColor: SettingsPalette.emerald,
+                    title: "红果短剧自动连播下一集",
+                    subtitle: "只管红果短剧，与上面的「连播」互不影响",
+                    isOn: store.settings.dramaAutoplayNext
+                ) { [weak self] isOn in
+                    self?.mutateSettingsWithoutReload {
+                        self?.store.settings.dramaAutoplayNext = isOn
+                    }
+                }
+                return cell
+
+            case .douyinLoopSingle:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsSwitchCell.reuseId,
+                    for: indexPath
+                ) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "repeat.1",
+                    badgeColor: SettingsPalette.emerald,
+                    title: "单视频循环",
+                    subtitle: "抖音每条播完从头重播，不自动连播；划到下一条继续循环",
+                    isOn: store.settings.douyinLoopSingle
+                ) { [weak self] isOn in
+                    self?.mutateSettingsWithoutReload {
+                        self?.store.settings.douyinLoopSingle = isOn
                     }
                 }
                 return cell
@@ -890,6 +1003,21 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 return cell
             }
 
+        case .platforms where indexPath.row == PlatformRow.hotSearch.rawValue:
+            let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+            cell.configure(
+                symbol: "magnifyingglass",
+                badgeColor: SettingsPalette.cobalt,
+                title: "隐藏搜索热搜",
+                subtitle: "所有平台的搜索页都不显示热搜",
+                isOn: store.settings.hidesHotSearch
+            ) { [weak self] isOn in
+                self?.mutateSettingsWithoutReload {
+                    self?.store.settings.hidesHotSearch = isOn
+                }
+            }
+            return cell
+
         case .platforms:
             let cell = tableView.dequeueReusableCell(
                 withIdentifier: SettingsValueCell.reuseId,
@@ -914,6 +1042,16 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                         value: signedInCountText(),
                         showsDisclosure: true,
                         tabularValue: true
+                    )
+                case .hotSearch:
+                    break
+                case .searchScope:
+                    cell.configure(
+                        symbol: "text.magnifyingglass",
+                        badgeColor: SettingsPalette.cobalt,
+                        title: "搜索默认范围",
+                        value: store.settings.searchScope.title,
+                        showsDisclosure: true
                     )
                 case .pluginMarket:
                     cell.configure(
@@ -1029,7 +1167,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 presentLaunchPageModePicker(from: indexPath)
             case .shortVideoScale:
                 presentVideoScalePicker(from: indexPath)
-            case .ambientGlow, .shortCaption, .hongguoProgress:
+            case .ambientGlow, .shortCaption, .shortTopKeys, .shortProgress, .hongguoProgress:
                 break
             }
 
@@ -1047,7 +1185,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
             case .danmakuAndSubtitles:
                 let vc = DanmakuSubtitleSettingsViewController(store: store)
                 navigationController?.pushViewController(vc, animated: true)
-            case .autoplayNext, .autoNextShuffle, .skipIntroOutro, .loudnessNorm:
+            case .pauseIcon, .autoplayNext, .dramaAutoplayNext, .douyinLoopSingle, .autoNextShuffle, .skipIntroOutro, .loudnessNorm:
                 break
             }
 
@@ -1059,6 +1197,10 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                     navigationController?.pushViewController(vc, animated: true)
                 case .accountsAndProxy:
                     router.openAccounts(highlighting: nil, from: self)
+                case .hotSearch:
+                    break
+                case .searchScope:
+                    presentSearchScopePicker(from: indexPath)
                 case .pluginMarket:
                     navigationController?.pushViewController(PluginMarketViewController(store: store, router: router), animated: true)
                 }

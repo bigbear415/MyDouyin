@@ -1065,7 +1065,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		now := c.Now()
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && py >= bounds.H-64
-		pinned := lp.paused || lp.errMsg != "" || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar
+		pinned := !a.clear && a.overlaysKept() || lp.paused || lp.errMsg != "" || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar
 		wantControls, hideIn := lp.hud.want(now, px, py, over, pinned)
 		a.clearStage = true
 		if hideIn > 0 {
@@ -1130,12 +1130,13 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 
 		// 网页全屏 draws no top bar: the stage's top edge moves the window,
 		// over an error too, as the top HUD does when it shows (#31).
-		if a.theater && !a.fullScreen() {
+		barKept := a.biliKeepsTopBar() // it does both
+		if a.theater && !a.fullScreen() && !barKept {
 			ui.Box(c.Key("bili-live-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 
 		// Top HUD (only in theater / fullscreen; normal mode shows Anchor Header Bar above video)
-		if !a.clear && a.enlarged() && (alpha > 0.01 || wantControls) {
+		if !a.clear && a.enlarged() && !barKept && (alpha > 0.01 || wantControls) {
 			padL, padR := a.windowButtonsInset(c, 16)
 			topHUD := ui.Row(c.Key("bili-live-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
 				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
@@ -1167,7 +1168,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			// 收起栏 / 展开栏 only in 网页全屏 and 全屏, as the video's (#296): elsewhere the
 			// chat's × closes it and 展开互动 over the video opens it again.
 			show := fitBar(bounds.W-fit.width(), biliLiveBarBase, []float32{
-				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarSplit: 38, biliLiveBarPip: onOff(lp.audioOnly, float32(0), 38), biliLiveBarExt: 38, biliLiveBarDanmaku: 38, biliLiveBarQuality: onOff(lp.audioOnly, float32(0), 82), biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75, biliLiveBarRotate: onOff(a.canShowRotateButton(), float32(rotationButtonSize+6), 0),
+				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarSplit: 38, biliLiveBarPip: onOff(lp.audioOnly, float32(0), 38), biliLiveBarExt: 38, biliLiveBarDanmaku: 38, biliLiveBarQuality: onOff(lp.audioOnly, float32(0), 82), biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75, biliLiveBarRotate: onOff(a.canShowRotateButton(), float32(rotationButtonSize+6), 0), biliLiveBarImmersive: 38,
 			})
 			bar.Children(func() {
 				if iconButton(c.Key("blive-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "继续", "暂停")).Clicked() {
@@ -1217,6 +1218,9 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				a.fitButton(c, "blive-fit", fit)
 				if !lp.audioOnly && show[biliLiveBarPip] && iconButton(c.Key("blive-pip"), iconPip, 16, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 					a.setPip(!a.pipOn)
+				}
+				if show[biliLiveBarImmersive] {
+					a.immersiveButton(c, "blive-immersive")
 				}
 				if show[biliLiveBarExt] {
 					a.extPlayerButton(c, "blive-ext", a.biliLiveHandoff)
@@ -1303,6 +1307,7 @@ const (
 	biliLiveBarDanmakuSet
 	biliLiveBarClear
 	biliLiveBarRotate
+	biliLiveBarImmersive // 沉浸播放 (#2093), also on its key
 )
 
 // biliLiveBarBase is what the live bar always shows: padding, play, listen, volume,

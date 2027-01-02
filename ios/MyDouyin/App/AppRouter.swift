@@ -19,7 +19,7 @@ protocol AppRouting: AnyObject {
     func openDramaBinge(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int?, from presenter: UIViewController)
     /// `episodeIndex` nil fetches the detail first and starts at its resume episode. `playlist` is what
     /// the card was opened from: a live room's grid and 频道列表 offer the rooms of it, and 自动连播 its videos.
-    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, playlist: [MediaCard], from presenter: UIViewController)
+    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, playlist: [MediaCard], routeId: String, from presenter: UIViewController)
     func openNovelReader(book: MediaCard, chapterIndex: Int, from presenter: UIViewController)
     func openComicReader(comic: MediaCard, chapterId: String?, detail: MediaDetailData?, from presenter: UIViewController)
     func openComicSources(mode: ModeID, from presenter: UIViewController)
@@ -32,6 +32,8 @@ protocol AppRouting: AnyObject {
     func openComments(for card: MediaCard, mix: DouyinMix, atMix: Bool, onPick: @escaping ([MediaCard], Int) -> Void, from presenter: UIViewController)
     /// Shows a sheet its presenter keeps, so that it opens again as it was left (#1684).
     func presentComments(_ sheet: CommentsSheetController, from presenter: UIViewController)
+    /// 同音乐作品: the posts that use the music of `card`.
+    func openMusic(of card: MediaCard, from presenter: UIViewController)
     func openCompanion(from presenter: UIViewController)
     func openDouyinDMs(from presenter: UIViewController)
     /// The accounts & proxy page; with a mode, its login methods open right away.
@@ -49,8 +51,8 @@ protocol AppRouting: AnyObject {
 }
 
 extension AppRouting {
-    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, from presenter: UIViewController) {
-        openLongPlayer(card: card, episodeIndex: episodeIndex, multiLive: multiLive, playlist: [], from: presenter)
+    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, playlist: [MediaCard] = [], from presenter: UIViewController) {
+        openLongPlayer(card: card, episodeIndex: episodeIndex, multiLive: multiLive, playlist: playlist, routeId: "", from: presenter)
     }
 
     func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController) {
@@ -76,6 +78,8 @@ final class AppRouter: AppRouting {
     let store: AppStore
     weak var shell: MainShellController?
     private weak var activeLongPlayer: LongPlayerViewController?
+    /// The author's page pushed last.
+    private var lastCreator: CreatorProfileViewController?
 
     init(store: AppStore) {
         self.store = store
@@ -166,15 +170,25 @@ final class AppRouter: AppRouting {
     }
 
     func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, at videoId: String, from presenter: UIViewController) {
+        // Swiped into again from the same video, the author's page is as it was left instead of read anew (#2056).
+        if let nav = presenter.navigationController, let last = lastCreator, last.parent == nil, last.isLoaded,
+           last.authorId == authorId, last.source == source, last.playingId == videoId {
+            return nav.pushViewController(last, animated: true)
+        }
         let vc = CreatorProfileViewController(
             authorId: authorId, initialName: name, source: source, authorToken: authorToken, playingId: videoId, store: store, router: self
         )
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
+            lastCreator = vc
             nav.pushViewController(vc, animated: true)
         } else {
             presentModalNavigation(root: vc, from: presenter)
         }
+    }
+
+    func openMusic(of card: MediaCard, from presenter: UIViewController) {
+        presentModalNavigation(root: DouyinMusicViewController(video: card, store: store, router: self), from: presenter)
     }
 
     func openShortFeed(items: [MediaCard], startIndex: Int, kind: SwipeFeedKind, from presenter: UIViewController) {
@@ -202,8 +216,8 @@ final class AppRouter: AppRouting {
         presenter.present(vc, animated: true)
     }
 
-    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, playlist: [MediaCard], from presenter: UIViewController) {
-        let vc = LongPlayerViewController(card: card, episodeIndex: episodeIndex, multiLive: multiLive, playlist: playlist, store: store, router: self)
+    func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, playlist: [MediaCard], routeId: String, from presenter: UIViewController) {
+        let vc = LongPlayerViewController(card: card, episodeIndex: episodeIndex, multiLive: multiLive, playlist: playlist, store: store, router: self, initialRouteId: routeId)
         activeLongPlayer = vc
         vc.installSlideBackTransition()
         presenter.present(vc, animated: true)
@@ -408,10 +422,15 @@ final class AppRouter: AppRouting {
 
         switch host {
         case "mode":
-            guard let rawMode = pathParts.first, store.isInstalled(ModeID(rawValue: rawMode)) else {
-                return false
-            }
+            guard let rawMode = pathParts.first else { return false }
             let mode = ModeID(rawValue: rawMode)
+            guard store.isInstalled(mode) else {
+                // The app was started by the link: which plugins there are is known once the core answers.
+                guard ModeRegistry.shared.installedPlugins == nil else { return false }
+                store.selectOnceInstalled(mode)
+                shell?.selectTab(.discover, triggerReselectAction: false)
+                return true
+            }
             store.selectMode(mode)
             if pathParts.count > 1 {
                 store.selectChannel(pathParts[1], for: mode)
@@ -432,6 +451,10 @@ final class AppRouter: AppRouting {
 
         case "library":
             shell?.selectTab(.library)
+            return true
+
+        case "mine":
+            shell?.selectTab(.mine)
             return true
 
         case "settings":

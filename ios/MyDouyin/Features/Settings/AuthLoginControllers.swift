@@ -39,12 +39,27 @@ enum AuthLoginFlow {
         present(sheet, from: presenter, anchor: anchor)
     }
 
-    static func presentLoginMethods(for mode: ModeID, store: AppStore, from presenter: UIViewController, anchor: UIView?) {
+    static func presentLoginMethods(for mode: ModeID, store: AppStore, from presenter: UIViewController, anchor: UIView?, site: CoreWebLogin? = nil) {
+        if mode == .live, site == nil {
+            let sites = UIAlertController(title: "选择直播平台", message: nil, preferredStyle: .actionSheet)
+            for web in ModeRegistry.shared.webLogins(for: mode) {
+                sites.addAction(UIAlertAction(title: web.platformName, style: .default) { [weak presenter] _ in
+                    guard let presenter else { return }
+                    presentLoginMethods(for: mode, store: store, from: presenter, anchor: anchor, site: web)
+                })
+            }
+            sites.addAction(UIAlertAction(title: "取消", style: .cancel))
+            present(sites, from: presenter, anchor: anchor)
+            return
+        }
         let auth = store.authStates[mode] ?? CoreAuthState()
         let canImport = auth.canImport || mode.capabilities.contains(.cookieAuth) || mode.capabilities.contains(.webLogin)
+        var notes: [String] = []
+        if mode.needsProxy { notes.append("需要先在上方配置海外代理") }
+        if mode == .youtube { notes.append("网页登录和 Cookie 能给评论点赞，设备码登录不能") }
         let sheet = UIAlertController(
-            title: "登录 \(mode.label)",
-            message: mode.needsProxy ? "需要先在上方配置海外代理" : nil,
+            title: "登录 \(site?.platformName ?? mode.label)",
+            message: notes.isEmpty ? nil : notes.joined(separator: "\n"),
             preferredStyle: .actionSheet
         )
         if auth.canQr {
@@ -52,12 +67,12 @@ enum AuthLoginFlow {
                 presenter?.present(UINavigationController(rootViewController: QRLoginViewController(mode: mode, store: store)), animated: true)
             })
         }
-        for qr in ModeRegistry.shared.qrLogins(for: mode) {
+        for qr in ModeRegistry.shared.qrLogins(for: mode) where site == nil || qr.id == site?.platform {
             sheet.addAction(UIAlertAction(title: qr.title, style: .default) { [weak presenter] _ in
                 presenter?.present(UINavigationController(rootViewController: QRLoginViewController(mode: mode, site: qr, store: store)), animated: true)
             })
         }
-        for web in ModeRegistry.shared.webLogins(for: mode) {
+        for web in ModeRegistry.shared.webLogins(for: mode) where site == nil || web == site {
             sheet.addAction(UIAlertAction(title: web.title.isEmpty ? "内置网页登录" : web.title, style: .default) { [weak presenter] _ in
                 let nav = UINavigationController(rootViewController: WebLoginViewController(mode: mode, site: web, store: store))
                 nav.modalPresentationStyle = .fullScreen
@@ -65,9 +80,9 @@ enum AuthLoginFlow {
             })
         }
         if canImport, mode != .renren { // 人人's login is a token, which no one has at hand
-            sheet.addAction(UIAlertAction(title: "导入 Cookie", style: .default) { [weak presenter] _ in
+            sheet.addAction(UIAlertAction(title: site.map { "粘贴 \($0.platformName) Cookie" } ?? "导入 Cookie", style: .default) { [weak presenter] _ in
                 guard let presenter else { return }
-                presentCookieImport(for: mode, store: store, from: presenter)
+                presentCookieImport(for: mode, store: store, from: presenter, site: site)
             })
         }
         guard sheet.actions.count > 0 else {
@@ -79,28 +94,28 @@ enum AuthLoginFlow {
     }
 
     /// A raw `Cookie:` header (`a=1; b=2`), a Netscape `cookies.txt` export, or a JSON array of `{name, value, domain…}`.
-    static func presentCookieImport(for mode: ModeID, store: AppStore, from presenter: UIViewController) {
+    static func presentCookieImport(for mode: ModeID, store: AppStore, from presenter: UIViewController, site: CoreWebLogin? = nil) {
         let alert = UIAlertController(
-            title: "导入 \(mode.label) Cookie",
+            title: "导入 \(site?.platformName ?? mode.label) Cookie",
             message: "粘贴浏览器里复制的 Cookie 字符串、cookies.txt 或导出的 JSON 数组",
             preferredStyle: .alert
         )
         alert.addTextField { field in
-            field.placeholder = "sessionid=…; sid_tt=…"
+            field.placeholder = "name=value; …"
             field.autocapitalizationType = .none
             field.autocorrectionType = .no
             field.text = UIPasteboard.general.hasStrings ? UIPasteboard.general.string : nil
         }
         alert.addAction(UIAlertAction(title: "导入", style: .default) { [weak presenter, weak alert] _ in
             let text = alert?.textFields?.first?.text ?? ""
-            let cookies = parseCookies(text, domain: ModeRegistry.shared.webLogins(for: mode).first?.domains.first ?? "")
+            let cookies = parseCookies(text, domain: site?.domains.first ?? ModeRegistry.shared.webLogins(for: mode).first?.domains.first ?? "")
             guard !cookies.isEmpty else {
                 if let presenter { ToastPresenter.show("没有读到 Cookie", in: presenter) }
                 return
             }
             Task {
                 do {
-                    let state = try await store.importCookies(cookies, for: mode)
+                    let state = try await store.importCookies(cookies, for: mode, platform: site?.platform ?? "")
                     if let presenter {
                         ToastPresenter.show(state.signedIn ? "\(mode.label) 已登录\(state.account.isEmpty ? "" : "：\(state.account)")" : "Cookie 已导入，但未识别为登录状态", in: presenter)
                     }
@@ -187,6 +202,7 @@ enum AuthLoginFlow {
 }
 
 extension CoreWebLogin {
+    var platformName: String { title.replacingOccurrences(of: "网页登录", with: "").trimmingCharacters(in: .whitespaces) }
     func owns(host: String) -> Bool {
         domains.contains { Self.matches(host: host, domain: $0) }
     }
@@ -459,6 +475,31 @@ final class QRLoginViewController: UIViewController {
     }
 }
 
+/// Meta's pages open a captcha in a frame that starts at a blank page of the site's own, and go on once they read its
+/// path. Instagram may send that page to its login page, which no frame may show: the path cannot be read, and no login
+/// got past it (#1983). WebKit lets nobody answer an https request, so the blank page is written into the frame instead.
+enum MetaCaptchaFrame {
+    static func isTurnedAway(to url: URL, on site: CoreWebLogin) -> Bool {
+        url.path.hasPrefix("/accounts/login") && site.owns(host: url.host ?? "")
+    }
+
+    /// `open` gives the still empty frame the page's origin and address, which `replaceState` may then change.
+    static let blankInPlace = """
+    for (const frame of document.querySelectorAll('iframe')) {
+        const path = '/common/referer_frame.php';
+        if (new URL(frame.src, location.href).pathname !== path) continue;
+        setTimeout(() => {
+            const page = frame.contentDocument;
+            page.open();
+            page.write('<!DOCTYPE html><html><head></head><body style="margin: 0"></body></html>');
+            frame.contentWindow.history.replaceState(null, '', path);
+            page.close();
+        }, 0);
+    }
+    null
+    """
+}
+
 // MARK: - In-app web login
 
 /// The site's own login page in a visible WKWebView. Once a session
@@ -519,6 +560,11 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
     /// Returns the user agent the page claims, nil for the web view's own.
     static func configure(_ configuration: WKWebViewConfiguration, for site: CoreWebLogin, mode: ModeID) -> String? {
         if !site.userAgent.isEmpty { return site.userAgent }
+        if site.domains.contains("instagram.com") {
+            configuration.defaultWebpagePreferences.preferredContentMode = .desktop
+            configuration.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
+            return nil
+        }
         if site.nativeUserAgent {
             // Present genuine Mobile Safari to accounts.google.com and appleid.apple.com
             // instead of an overridden desktop Chrome UA, and scope the x-web stub to
@@ -653,7 +699,11 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
         if scheme == "about" { return .allow }
         guard scheme == "https" else { return .cancel }
         let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-        if !mainFrame { return .allow }
+        if !mainFrame {
+            guard MetaCaptchaFrame.isTurnedAway(to: url, on: site) else { return .allow }
+            _ = try? await webView.evaluateJavaScript(MetaCaptchaFrame.blankInPlace)
+            return .cancel
+        }
         let safeOrigin = (url.port == nil || url.port == 443) && url.user == nil && url.password == nil
         return safeOrigin && site.allowsNavigation(host: url.host ?? "") ? .allow : .cancel
     }
@@ -734,7 +784,7 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
             if let token = sessions["token"], !site.tokenJs.isEmpty {
                 state = try await store.importToken(token, for: mode)
             } else {
-                state = try await store.importCookies(cookies, for: mode)
+                state = try await store.importCookies(cookies, for: mode, platform: site.platform)
             }
             guard state.signedIn else {
                 importing = false

@@ -23,6 +23,8 @@ import dev.margbug.mydouyin.tv.core.FilterGroup
 import dev.margbug.mydouyin.tv.core.FilterOption
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.remote.KeyInput
+import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -39,6 +41,7 @@ import java.util.concurrent.TimeUnit
 /** The remote on MyTV's 片库: its filter rows hold focus while a pick reloads the grid, and 筛选's rows take it. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 class TvboxLibraryFocusTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val core = PhoneTestCore(compose)
@@ -188,5 +191,17 @@ class TvboxLibraryFocusTest {
         compose.idleMain()
         repeat(3) { press(Key.DirectionDown) }
         assertTrue(vm.focusedTarget is FocusedTarget.Card)
+
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        compose.idleMain()
+        assertTrue(focused().first.startsWith("筛选"))
+        press(Key.DirectionDown)
+        assertTrue(vm.focusedTarget is FocusedTarget.Card)
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        compose.idleMain()
+        assertEquals("剧集" to "分类", focused())
+        assertEquals(RemoteState.BrowseContent, vm.remote)
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        assertEquals(RemoteState.BrowseRail, vm.remote)
     }
 }

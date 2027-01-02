@@ -473,6 +473,7 @@ data class PlayRequest(
     val keepLive: Boolean? = null,
     /** On mobile data, the most lines a video may start in when [quality] names none (#875); null is omitted. */
     val maxHeight: Int? = null,
+    val livePreview: Boolean? = null,
 )
 
 enum class StreamType { HLS, DASH, PROGRESSIVE }
@@ -580,6 +581,7 @@ data class PlaySession(
     val streamType: String = "",
     /** A live room's page on its site, to share (#1944). */
     val webUrl: String = "",
+    val authorUrl: String = "",
     /** The CDN node a live stream comes from, and "flv" or "hls" as it sends it: [streamUrl] is the core's own. */
     val streamHost: String = "",
     val streamProtocol: String = "",
@@ -607,6 +609,8 @@ data class PlaySession(
     val videoCodec: String = "",
     /** Where the seek preview frames come from ([SeekPreview]), "" when there are none (#861). */
     val seekPreviewEndpoint: String = "",
+    /** Who is on mic in the live room, read again as it plays ([LiveGuest]); "" where the platform does not tell (#1973). */
+    val liveGuestsEndpoint: String = "",
     /** The stretches the SponsorBlock community marked (YouTube, #758), to skip or color on the bar. */
     val skipSegments: List<SkipSegment> = emptyList(),
     /** 红果: which season of how many and the score, beside the title (#1122); 追剧 is [actions]. */
@@ -629,6 +633,20 @@ data class PlaySession(
             }
         }
 }
+
+/**
+ * Someone on mic in a live room besides its host (internal/core LiveGuest): [id] is the live card of their own room,
+ * "" when they are not on air, and [seat] where the picture shows them, null where the stream does not tell.
+ */
+@Serializable
+data class LiveGuest(val id: String = "", val name: String = "", val authorId: String = "", val avatar: String = "", val seat: LiveSeat? = null)
+
+/** A part of a live picture, in parts of its width and height. */
+@Serializable
+data class LiveSeat(val x: Float, val y: Float, val w: Float, val h: Float)
+
+@Serializable
+data class LiveGuestsResponse(val guests: List<LiveGuest> = emptyList())
 
 /**
  * One picture of a 图文 post, its size 0 where unknown (internal/core SessionPhoto). [liveUrl] is a 实况 picture's
@@ -769,9 +787,12 @@ data class Comment(
     val translatable: Boolean = false,
 )
 
-/** A run of a comment's text: kind is "text", "emote" (drawn from [url]), "mention", "url" or "search". */
+/**
+ * A run of a comment's text, or of a creator's signature: kind is "text", "emote" (drawn from [url]), "mention", "url"
+ * or "search". A signature's mention opens [authorId]'s page.
+ */
 @Serializable
-data class CommentSegment(val kind: String = "text", val text: String = "", val url: String = "", val size: Int = 0)
+data class CommentSegment(val kind: String = "text", val text: String = "", val url: String = "", val size: Int = 0, val authorId: String = "")
 
 @Serializable
 data class CommentReply(
@@ -797,6 +818,10 @@ data class CommentPage(
     val hasMore: Boolean = false,
     /** Whether `POST /modes/{mode}/comments` takes a comment here. */
     val canPost: Boolean = false,
+    /** Whether `POST /modes/{mode}/comments/like` likes these comments and their replies. */
+    val canLike: Boolean = false,
+    /** What to tell who taps a heart without [canLike]; "" for nothing. */
+    val likeHint: String = "",
     val total: Long = 0,
     /** Douyin's 大家都在搜 for the video, on the first page (#1683). */
     val searchWord: String = "",
@@ -811,9 +836,9 @@ data class CommentPostRequest(
     val replyToReplyId: String? = null,
 )
 
-/** `POST /api/v1/modes/{mode}/comments/like`: comment [commentId] under item [id]. */
+/** `POST /api/v1/modes/{mode}/comments/like`: comment [commentId] under item [id], with [reply] one in a comment's thread. */
 @Serializable
-data class CommentLikeRequest(val id: String, val commentId: String, val like: Boolean)
+data class CommentLikeRequest(val id: String, val commentId: String, val like: Boolean, val reply: Boolean = false)
 
 @Serializable
 data class CommentLikeResult(val liked: Boolean = false)
@@ -1499,10 +1524,15 @@ enum class VideoScaleMode(val id: String, val label: String) {
     @SerialName("fit_top") FIT_TOP("fit_top", "置顶自适应"),
     @SerialName("crop_zoom") CROP_ZOOM("crop_zoom", "铺满裁剪"),
     @SerialName("stretch_fill") STRETCH_FILL("stretch_fill", "拉伸填满"),
+    /** As 抖音's own app: from the top of the screen down to the bar at its bottom, the sides cut a little (#1991). */
+    @SerialName("douyin_fill") DOUYIN_FILL("douyin_fill", "抖音同款"),
     ;
 
     companion object {
         val DEFAULT: VideoScaleMode = FIT_CENTER
+
+        /** What a TV offers: [DOUYIN_FILL] is for an upright screen. */
+        val TV: List<VideoScaleMode> = entries - DOUYIN_FILL
     }
 }
 

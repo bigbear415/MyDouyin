@@ -950,7 +950,7 @@ func (bw *biliWindow) ensureOSWindow() {
 	if a.win == nil || bw.win != nil {
 		return
 	}
-	p := a.paletteFor(a.orbitIsDark(), modeBili)
+	p := a.paletteFor(a.isDarkFor(modeBili), modeBili)
 	bw.winBg = p.bgHex
 	r := a.biliWindowBounds(mygo.Screen.DisplayMatching(a.win.Bounds()).WorkArea)
 	opts := mygo.WindowOptions{
@@ -1210,6 +1210,13 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 		}
 	}
 
+	if bp.drawerOpen && bp.drawerTab == biliDrawerTabComments && bp.comments != nil {
+		a.commentPageKeys(c, &bp.comments.windowScroll)
+	}
+	bind(actImmersive, func() {
+		a.toggleImmersive()
+		bw.indicate("沉浸播放", a.immersiveState())
+	})
 	bind(actFullscreen, bw.toggleFullScreen)
 	bind(actBiliFullscreen, bw.toggleFullScreen)
 	bind(actTheater, bw.toggleTheater)
@@ -1340,7 +1347,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 	prevPal := pal
 	defer func() { pal = prevPal }()
 
-	pal = a.paletteFor(a.orbitIsDark(), modeBili)
+	pal = a.paletteFor(a.isDarkFor(modeBili), modeBili)
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	t.Accent, t.AccentText = pal.accent, white

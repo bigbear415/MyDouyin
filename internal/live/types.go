@@ -35,7 +35,17 @@ const (
 var (
 	ErrChatUnavailable  = errors.New("live: chat unavailable")
 	ErrExternalPlayback = errors.New("live: external playback required")
+	// ErrAdultLogin is a list of adult rooms a platform keeps from who is not
+	// signed in as an adult.
+	ErrAdultLogin = errors.New("需要登录并完成成人认证后才能查看 19+ 直播")
+	// A room behind a password: none was given (StreamRequest.Password), or
+	// not the right one.
+	ErrRoomPassword  = errors.New("该直播间设有密码，请输入密码后进入")
+	ErrWrongPassword = errors.New("直播间密码不正确，请重新输入")
 )
+
+// AdultArea holds the 19+ rooms of the platforms that mark them (#2005).
+var AdultArea = Area{ID: "adult", Name: "19+"}
 
 func IsLivePlatform(p Platform) bool {
 	switch p {
@@ -237,7 +247,8 @@ type StreamPlan struct {
 	RealRoomID     string            `json:"realRoomId,omitempty"`
 	Title          string            `json:"title,omitempty"`
 	Anchor         string            `json:"anchor,omitempty"`
-	AnchorID       string            `json:"anchorId,omitempty"` // the host's account, where its page opens in the app (Bilibili)
+	AnchorID       string            `json:"anchorId,omitempty"`
+	AnchorFollowed bool              `json:"-"`
 	Avatar         string            `json:"avatar,omitempty"`
 	Category       string            `json:"category,omitempty"`
 	State          LiveState         `json:"state"`
@@ -258,6 +269,15 @@ type StreamRequest struct {
 	LineID       string   `json:"lineId,omitempty"`
 	AutoHighest  bool     `json:"autoHighest"`
 	SupportsHEVC bool     `json:"supportsHevc"`
+	Password     string   `json:"-"` // what the viewer typed for a room behind one
+}
+
+// PasswordError is why a room behind a password refused req.
+func (req StreamRequest) PasswordError() error {
+	if req.Password == "" {
+		return ErrRoomPassword
+	}
+	return ErrWrongPassword
 }
 
 // Why a live chat send failed, as the platform answered. The app words them.
@@ -323,6 +343,7 @@ type SearchRoom struct {
 	Online     int64     `json:"online,omitempty"`
 	OnlineText string    `json:"onlineText,omitempty"`
 	State      LiveState `json:"state"`
+	Adult      bool      `json:"adult,omitempty"` // 19+, as South Korea rates it
 }
 
 var legacyCipherSuites = sync.OnceValue(func() []uint16 {

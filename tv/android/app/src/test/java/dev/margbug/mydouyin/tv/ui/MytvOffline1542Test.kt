@@ -22,6 +22,7 @@ import dev.margbug.mydouyin.tv.core.SkipRule
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.ui.phone.downloadGroups
+import dev.margbug.mydouyin.tv.ui.phone.episodeCountLabel
 import dev.margbug.mydouyin.tv.ui.phone.watchLabel
 import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.MockResponse
@@ -100,6 +101,7 @@ class MytvOffline1542Test {
         core.await { playsFile(1) }
         assertEquals(600_000L, vm.playback.positionMs())
         assertNull("the 离线下载 list never streams on", vm.playback.session!!.nextCard)
+        assertEquals("已下载 2 集", episodeCountLabel(vm.playback.session!!))
 
         compose.runMain { vm.playback.close() }
         val reports = { core.requests.filter { it.first.requestUrl!!.encodedPath == "/api/v1/play/progress" } }
@@ -149,7 +151,9 @@ class MytvOffline1542Test {
         compose.onNodeWithText("片尾 60s").performScrollTo().performClick()
         core.await { vm.playback.session?.skipOutroSec == 60 }
         compose.onAllNodesWithText("片头 90s · 片尾 60s").onFirst().assertExists()
-        val posted = core.requests.last { it.first.requestUrl!!.encodedPath == "/api/v1/modes/tvbox/skip" }.second
+        fun rules() = core.requests.filter { it.first.requestUrl!!.encodedPath == "/api/v1/modes/tvbox/skip" }
+        core.await { rules().size >= 2 }
+        val posted = rules().last().second
         assertEquals(SkipRule("cms::42", 90, 60), CoreJson.decodeFromString<SkipRule>(posted))
 
         // The same rule on a downloaded episode: it starts after the intro, unless left further in.

@@ -23,7 +23,7 @@ internal fun episodeSaveStates(items: List<DownloadItem>, source: Mode, id: Stri
         if (item.source != source || item.id != id) continue
         when (item.phase) {
             DownloadPhase.COMPLETED -> states[item.episodeIndex] = EpisodeSaveState.SAVED
-            DownloadPhase.ACTIVE -> states.putIfAbsent(item.episodeIndex, EpisodeSaveState.SAVING)
+            DownloadPhase.ACTIVE -> states.getOrPut(item.episodeIndex) { EpisodeSaveState.SAVING }
             DownloadPhase.FAILED -> Unit
         }
     }
@@ -114,6 +114,10 @@ internal fun episodeDownloadRequest(session: PlaySession, card: MediaCard?, epis
     episodeIndex = episode?.index ?: session.currentEpisodeIndex,
     episodeId = episode?.id.orEmpty(),
 )
+
+/** How many episodes [session]'s picker holds: offline (no session id) only the downloaded ones, not the whole drama. */
+internal fun episodeCountLabel(session: PlaySession, count: Int = session.episodes.size): String =
+    "${if (session.sessionId.isEmpty()) "已下载" else "共"} $count 集"
 
 /** The finished downloads of [item]'s drama, one per episode in episode order, so offline play goes on to the next (#1068). */
 internal fun offlineEpisodes(items: List<DownloadItem>, item: DownloadItem): List<DownloadItem> =

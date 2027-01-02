@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,11 +20,22 @@ const (
 	defaultAPIURL     = "https://api-live.sooplive.com/api/v1/live"
 	defaultSearchURL  = "https://sch.sooplive.com/api.php"
 	defaultManagerURL = "https://livestream-manager.sooplive.com/broad_stream_assign.html"
+	defaultFollowsURL = "https://myapi.sooplive.com/api/favorite"
 	originURL         = "https://play.sooplive.com"
 	maxBodyBytes      = 2 << 20
 )
 
-var ErrRoomNotFound = errors.New("soop: room not found")
+var (
+	ErrRoomNotFound = errors.New("soop: room not found")
+	errLoginExpired = errors.New("SOOP 登录已过期，请重新登录")
+	// ErrAdultPassword is a 19+ room behind a password: SOOP wants the account
+	// before the password.
+	ErrAdultPassword = errors.New("该直播间设有密码且限 19+，请先登录已完成成人认证的 SOOP 账号")
+)
+
+const codeAdultPassword = -8 // player-view's for ErrAdultPassword
+
+const gradeAdult = 19 // a broadcast's grade, 0 for everyone
 
 type Client struct {
 	hc          *http.Client
@@ -31,6 +43,7 @@ type Client struct {
 	APIURL      string
 	SearchURL   string
 	ManagerURL  string
+	FollowsURL  string
 	ChatURL     string
 	backoffBase time.Duration
 }
@@ -46,6 +59,7 @@ func NewClient(hc *http.Client) *Client {
 		APIURL:      defaultAPIURL,
 		SearchURL:   defaultSearchURL,
 		ManagerURL:  defaultManagerURL,
+		FollowsURL:  defaultFollowsURL,
 		ChatURL:     "wss://%s:%d/Websocket/%s",
 		backoffBase: 3 * time.Second,
 	}
@@ -80,6 +94,7 @@ type viewPreset struct {
 
 type playerData struct {
 	IsBroadcasting bool         `json:"isBroadcasting"`
+	HasPassword    bool         `json:"hasPassword"`
 	BroadNo        int64        `json:"broadNo"`
 	BJID           string       `json:"bjId"`
 	BJNick         string       `json:"bjNick"`
@@ -101,7 +116,7 @@ type apiEnvelope struct {
 	Data    playerData `json:"data"`
 }
 
-func (c *Client) playerView(ctx context.Context, roomID string, broadNo int64, typ string) (playerData, error) {
+func (c *Client) playerView(ctx context.Context, roomID string, broadNo int64, typ, password string) (playerData, error) {
 	id := normalizeID(roomID)
 	if !validID(id) {
 		return playerData{}, ErrRoomNotFound
@@ -110,6 +125,7 @@ func (c *Client) playerView(ctx context.Context, roomID string, broadNo int64, t
 		"streamerId": {id},
 		"broadNo":    {strconv.FormatInt(broadNo, 10)},
 		"type":       {typ},
+		"pwd":        {password},
 		"playerType": {"html5"},
 		"streamType": {"common"},
 		"quality":    {"original"},
@@ -133,6 +149,9 @@ func (c *Client) playerView(ctx context.Context, roomID string, broadNo int64, t
 	var env apiEnvelope
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(&env); err != nil {
 		return playerData{}, fmt.Errorf("soop: player-view: %w", err)
+	}
+	if env.Code == codeAdultPassword {
+		return playerData{}, ErrAdultPassword
 	}
 	if env.Code != 0 {
 		return playerData{}, fmt.Errorf("soop: player-view: %s", env.Message)
@@ -181,7 +200,7 @@ func (c *Client) status(data playerData) live.RoomStatus {
 }
 
 func (c *Client) CheckStatus(ctx context.Context, roomID string) (live.RoomStatus, error) {
-	data, err := c.playerView(ctx, roomID, 0, "live")
+	data, err := c.playerView(ctx, roomID, 0, "live", "")
 	if err != nil {
 		return live.RoomStatus{}, err
 	}
@@ -242,17 +261,6 @@ func qualities(presets []viewPreset, active string) []live.Quality {
 	return out
 }
 
-func (c *Client) aid(ctx context.Context, roomID string, broadNo int64) (string, error) {
-	data, err := c.playerView(ctx, roomID, broadNo, "aid")
-	if err != nil {
-		return "", err
-	}
-	if data.AID == "" {
-		return "", errors.New("soop: player-view returned no aid")
-	}
-	return data.AID, nil
-}
-
 type managerResponse struct {
 	Result       string `json:"result"`
 	ViewURL      string `json:"view_url"`
@@ -306,7 +314,7 @@ func (c *Client) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 	if !validID(id) {
 		return live.StreamPlan{}, ErrRoomNotFound
 	}
-	data, err := c.playerView(ctx, id, 0, "live")
+	data, err := c.playerView(ctx, id, 0, "live", req.Password)
 	if err != nil {
 		return live.StreamPlan{}, err
 	}
@@ -326,11 +334,18 @@ func (c *Client) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 	}
 	preset, qs := pickQuality(data.ViewPresets, req.QualityID, req.AutoHighest)
 	plan.Qualities = qs
-	aid, err := c.aid(ctx, data.BJID, data.BroadNo)
+	pass, err := c.playerView(ctx, data.BJID, data.BroadNo, "aid", req.Password)
 	if err != nil {
 		return live.StreamPlan{}, err
 	}
-	playlist, err := c.playlist(ctx, data.BroadNo, preset.Name, data.CDN, aid)
+	if pass.AID == "" {
+		// SOOP answers OK without one when the password is missing or wrong.
+		if data.HasPassword {
+			return plan, req.PasswordError()
+		}
+		return live.StreamPlan{}, errors.New("soop: player-view returned no aid")
+	}
+	playlist, err := c.playlist(ctx, data.BroadNo, preset.Name, data.CDN, pass.AID)
 	if err != nil {
 		return live.StreamPlan{}, err
 	}
@@ -362,6 +377,7 @@ type hotBroadcast struct {
 	CurrentViewCnt int64  `json:"currentViewCnt"`
 	CategoryName   string `json:"categoryName"`
 	CategoryID     string `json:"broadCateNo"`
+	Grade          int    `json:"broadGrade"`
 }
 
 func (b hotBroadcast) room() live.SearchRoom {
@@ -374,6 +390,7 @@ func (b hotBroadcast) room() live.SearchRoom {
 		Cover:    absoluteImageURL(b.BroadThumb),
 		Online:   b.CurrentViewCnt,
 		State:    live.StateLive,
+		Adult:    b.Grade == gradeAdult,
 	}
 }
 
@@ -384,14 +401,27 @@ func absoluteImageURL(raw string) string {
 	return raw
 }
 
-// Areas lists categories represented on SOOP's popular page, in viewer order.
+// pinnedAreas lead SOOP's areas however few watch them now (#2048). SOOP has
+// dance in one category with music, 뮤직/댄스.
+var pinnedAreas = []live.Area{
+	live.AdultArea,
+	{ID: "00130000", Name: "Talk/Cam"},
+	{ID: "00040001", Name: "SC1"},
+	{ID: "00030001", Name: "Music/Dance"},
+}
+
+// Areas lists pinnedAreas, then the categories represented on SOOP's popular
+// page, in viewer order.
 func (c *Client) Areas(ctx context.Context) ([]live.Area, error) {
 	list, _, err := c.broadcasts(ctx, "", 1)
 	if err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{}
-	var out []live.Area
+	out := slices.Clone(pinnedAreas)
+	for _, area := range out {
+		seen[area.ID] = true
+	}
 	for _, b := range list {
 		if b.CategoryID != "" && b.CategoryName != "" && !seen[b.CategoryID] {
 			seen[b.CategoryID] = true
@@ -430,7 +460,11 @@ func (c *Client) broadcasts(ctx context.Context, area string, page int) ([]hotBr
 		"pageNo":      {strconv.Itoa(page)},
 		"lang":        {"ko_KR"},
 	}
-	if area != "" {
+	switch area {
+	case "":
+	case live.AdultArea.ID:
+		q.Set("actionType", "3") // adults only; the site's default, 2, mixes them in
+	default:
 		q.Set("selectType", "cate")
 		q.Set("selectValue", area)
 	}
@@ -462,6 +496,7 @@ type searchRow struct {
 	UserID         string `json:"user_id"`
 	CurrentViewCnt string `json:"current_view_cnt"`
 	IsPassword     string `json:"is_password"`
+	Grade          string `json:"broad_grade"`
 }
 
 type searchEnvelope struct {
@@ -482,6 +517,7 @@ func (r searchRow) room() live.SearchRoom {
 		Cover:    absoluteImageURL(r.BroadImg),
 		Online:   online,
 		State:    live.StateLive,
+		Adult:    r.Grade == strconv.Itoa(gradeAdult),
 	}
 }
 
