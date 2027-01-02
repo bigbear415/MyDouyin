@@ -6,7 +6,7 @@
 # tv/android/app/src/main/jniLibs/<abi>/ beside the Go core.
 #
 # Usage:
-#   ./scripts/build-android-tv-audio.sh [--abi arm64-v8a|armeabi-v7a|x86_64]... [--out DIR] [--no-copy]
+#   ./scripts/build-android-tv-audio.sh [--abi arm64-v8a|armeabi-v7a|x86_64]... [--out DIR] [--no-copy] [--force]
 #
 # Environment: ANDROID_NDK_HOME (default: the newest NDK under $ANDROID_HOME/ndk
 # or /opt/homebrew/share/android-commandlinetools/ndk), ANDROID_API (default 23).
@@ -21,11 +21,13 @@ DECODERS=ac3,eac3,dca,truehd,mlp,flac
 ABIS=()
 OUT="$ROOT/build.noindex/android-tv-audio"
 COPY=1
+FORCE="${FORCE_AUDIO_REBUILD:-0}"
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--abi) ABIS+=("$2"); shift 2 ;;
 	--out) OUT="$2"; shift 2 ;;
 	--no-copy) COPY=0; shift ;;
+	--force) FORCE=1; shift ;;
 	-h|--help) sed -n '2,16p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
@@ -70,6 +72,27 @@ build() {
 	esac
 	local cc="$TC/$triple$API-clang" dir="$OUT/$abi" so="$OUT/$abi/libmydouyin_audio.so"
 	[[ -x "$cc" ]] || { echo "missing $cc" >&2; exit 1; }
+	local stamp_file="$dir/.build-stamp"
+	local want_stamp
+	want_stamp="$(
+		printf 'v=%s\nsha=%s\ndec=%s\napi=%s\nabi=%s\nndk=%s\n' "$VERSION" "$SHA256" "$DECODERS" "$API" "$abi" "$ANDROID_NDK_HOME"
+		shasum -a 256 "$ROOT/tv/android/audio/mydouyin_audio.c" "$ROOT/scripts/build-android-tv-audio.sh"
+	)"
+	if [[ $FORCE -eq 0 && -f "$so" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$want_stamp" ]]; then
+		local align
+		align="$("$TC/llvm-readelf" -lW "$so" | awk '$1=="LOAD" {print $NF}' | sort -u)"
+		if [[ "$align" == "0x4000" ]]; then
+			echo "==> $abi (FFmpeg $VERSION, API $API) [cached]"
+			echo "    $(du -h "$so" | cut -f1)  $so"
+			if [[ $COPY == 1 ]]; then
+				local dst="$ROOT/tv/android/app/src/main/jniLibs/$abi"
+				mkdir -p "$dst"
+				cp "$so" "$dst/"
+				echo "    -> ${dst#"$ROOT"/}/${so##*/}"
+			fi
+			return 0
+		fi
+	fi
 	echo "==> $abi (FFmpeg $VERSION, API $API)"
 	mkdir -p "$dir/ffmpeg"
 	(
@@ -91,6 +114,7 @@ build() {
 	local align
 	align="$("$TC/llvm-readelf" -lW "$so" | awk '$1=="LOAD" {print $NF}' | sort -u)"
 	[[ "$align" == "0x4000" ]] || { echo "$so LOAD alignment $align, want 0x4000" >&2; exit 1; }
+	printf '%s\n' "$want_stamp" >"$stamp_file"
 	echo "    $(du -h "$so" | cut -f1)  $so"
 	if [[ $COPY == 1 ]]; then
 		local dst="$ROOT/tv/android/app/src/main/jniLibs/$abi"

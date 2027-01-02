@@ -223,6 +223,10 @@ func check(index string) error {
 		}})
 	}
 	files := netproxy.ReleaseManifests()
+	apk, err := newestAPK(files["mobile-latest.json"])
+	if err != nil {
+		return err
+	}
 	mirrors := append([]string{""}, want.Mirrors...)
 	for _, mirror := range mirrors {
 		for _, name := range slices.Sorted(maps.Keys(files)) {
@@ -234,10 +238,6 @@ func check(index string) error {
 			}})
 		}
 		// The host behind GitHub's redirect is the one that gets blocked.
-		apk, err := newestAPK(files["mobile-latest.json"])
-		if err != nil {
-			return err
-		}
 		jobs = append(jobs, job{what: filepath.Base(apk), url: mirror + apk, mirror: cmp.Or(mirror, "GitHub"), test: func(b []byte, resp *http.Response) string {
 			if resp.StatusCode != http.StatusPartialContent || len(b) != 1<<16 {
 				return "does not resume downloads"
@@ -247,7 +247,7 @@ func check(index string) error {
 	}
 
 	results := make([]string, len(jobs))
-	slots := make(chan struct{}, 6)
+	slots := make(chan struct{}, 12)
 	var wg sync.WaitGroup
 	for i, j := range jobs {
 		wg.Go(func() {

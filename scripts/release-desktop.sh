@@ -20,6 +20,7 @@
 #   --r2-only             Publish to Cloudflare R2 only
 #   --github-only         Publish to GitHub Releases only
 #   --no-prune            Skip R2 pruning after upload
+#   --skip-index          Skip signing/publishing docs/mydouyin/release-index.json (e.g. before release-mobile.sh)
 #   --close-issues        Close fixed-in-main desktop issues via scripts/ops/close-fixed.sh
 #   -h, --help            Show this help
 set -euo pipefail
@@ -36,6 +37,7 @@ no_site=0
 r2_only=0
 github_only=0
 no_prune=0
+skip_index=0
 close_issues=0
 platform_override=""
 release_dir=""
@@ -45,7 +47,7 @@ windows_run_id=""
 die() { printf 'release-desktop: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,25p' "$0"
+  sed -n '2,26p' "$0"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -58,6 +60,7 @@ while [[ $# -gt 0 ]]; do
     --r2-only) r2_only=1 ;;
     --github-only) github_only=1 ;;
     --no-prune) no_prune=1 ;;
+    --skip-index) skip_index=1 ;;
     --close-issues) close_issues=1 ;;
     --signpath) windows_signing_policy="release-signing" ;;
     --windows-signing-policy)
@@ -305,7 +308,7 @@ if [[ $with_companion -eq 1 ]]; then
 fi
 
 # Last: the index lists the manifests uploaded above.
-if [[ $r2_only -eq 0 ]]; then
+if [[ $r2_only -eq 0 && $skip_index -eq 0 ]]; then
   if [[ $dry_run -eq 1 ]]; then
     printf '[dry-run] sign and publish the release index\n'
   else

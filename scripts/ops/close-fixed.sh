@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/ops/close-fixed.sh <desktop|mobile> <version> [--repo <owner/repo>] [--dry-run] [--input <json-file>]
+Usage: scripts/ops/close-fixed.sh <desktop|mobile> <version> [--repo <owner/repo>] [--jobs <N>] [--dry-run] [--input <json-file>]
 
 Comment on and close open `fixed-in-main` issues matching a released track.
 
@@ -13,6 +13,7 @@ Arguments:
 
 Options:
   --repo <owner/repo> GitHub repository (defaults to origin remote or gh repo)
+  --jobs <N>          Max concurrent GitHub issue closures (default: CLOSE_FIXED_JOBS or 3)
   --dry-run           Print planned comments & closures without mutating GitHub
   --input <json-file> Read open issues JSON array from local file instead of calling gh
   -h, --help          Show this help
@@ -22,6 +23,7 @@ EOF
 TRACK=""
 VERSION=""
 REPO=""
+JOBS="${CLOSE_FIXED_JOBS:-3}"
 DRY_RUN="0"
 INPUT_FILE=""
 
@@ -32,6 +34,15 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { echo "error: --repo requires a value" >&2; exit 1; }
       REPO="$2"
       shift 2
+      ;;
+    --jobs)
+      [[ $# -ge 2 ]] || { echo "error: --jobs requires a value" >&2; exit 1; }
+      JOBS="$2"
+      shift 2
+      ;;
+    --jobs=*)
+      JOBS="${1#*=}"
+      shift
       ;;
     --dry-run)
       DRY_RUN="1"
@@ -72,7 +83,13 @@ if [[ "$TRACK" != "desktop" && "$TRACK" != "mobile" ]]; then
   exit 1
 fi
 
-python3 - "$TRACK" "$VERSION" "$REPO" "$DRY_RUN" "$INPUT_FILE" <<'PY'
+if [[ ! "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: --jobs must be a positive integer, got: $JOBS" >&2
+  exit 1
+fi
+
+python3 - "$TRACK" "$VERSION" "$REPO" "$DRY_RUN" "$INPUT_FILE" "$JOBS" <<'PY'
+import concurrent.futures
 import json
 import re
 import subprocess
@@ -83,6 +100,7 @@ raw_version = sys.argv[2].strip()
 repo = sys.argv[3].strip()
 dry_run = sys.argv[4] == "1"
 input_file = sys.argv[5].strip()
+jobs = max(1, int(sys.argv[6]))
 
 # Normalize version string
 if target_track == "mobile":
@@ -237,21 +255,39 @@ dual_track_skipped.sort(key=lambda x: x[0])
 mode_prefix = "[dry-run] " if dry_run else ""
 print(f"{mode_prefix}track={target_track} tag={tag} release_url={release_url} matched={len(matched)}")
 
-for number, title in matched:
-    if dry_run:
+def close_one(item):
+    number, title = item
+    for cmd in (
+        ["gh", "issue", "comment", str(number), "-R", resolved_repo, "--body", comment_body],
+        ["gh", "issue", "close", str(number), "-R", resolved_repo, "--reason", "completed"],
+    ):
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            msg = (proc.stderr or proc.stdout).strip()
+            return (number, title, f"error: {' '.join(cmd)} failed: {msg}")
+    return (number, title, None)
+
+
+if dry_run:
+    for number, title in matched:
         print(f"[dry-run] close #{number}: {title}")
         print(f"  comment: {comment_body}")
+elif matched:
+    workers = min(jobs, len(matched))
+    if workers == 1:
+        results = [close_one(item) for item in matched]
     else:
-        for cmd in (
-            ["gh", "issue", "comment", str(number), "-R", resolved_repo, "--body", comment_body],
-            ["gh", "issue", "close", str(number), "-R", resolved_repo, "--reason", "completed"],
-        ):
-            proc = subprocess.run(cmd, capture_output=True, text=True)
-            if proc.returncode != 0:
-                msg = (proc.stderr or proc.stdout).strip()
-                print(f"error: {' '.join(cmd)} failed: {msg}", file=sys.stderr)
-                sys.exit(1)
-        print(f"closed #{number}: {title}")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(close_one, matched))
+    failed = False
+    for number, title, err in results:
+        if err:
+            print(err, file=sys.stderr)
+            failed = True
+        else:
+            print(f"closed #{number}: {title}")
+    if failed:
+        sys.exit(1)
 
 for number, title, _labels in dual_track_skipped:
     print(f"{mode_prefix}skip #{number} (both desktop and mobile platform labels present; verify both tracks released): {title}")

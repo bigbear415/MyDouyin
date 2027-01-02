@@ -63,13 +63,14 @@ else
   printf 'publish-release-index: not on main: commit %s there, or only the site has it\n' "$file" >&2
 fi
 
-# GitHub serves the plugins' old index for up to 5 minutes after a push, and
-# the mirrors with it.
-for try in 1 2 3 4 5 6; do
+# GitHub serves the plugins' old index for up to a few minutes after a push, and
+# the mirrors with it. Use progressive backoff so fast propagation finishes in
+# ~15s while a stale mirror does not stall a release for 5 minutes.
+retry_delays=(${RELINDEX_RETRY_DELAYS:-15 30 45 60})
+if "$work/relindex" check -index "$file"; then exit 0; fi
+for delay in "${retry_delays[@]}"; do
+  printf 'publish-release-index: again in %s s, mirrors cache for a while\n' "$delay"
+  sleep "$delay"
   if "$work/relindex" check -index "$file"; then exit 0; fi
-  if [[ $try -lt 6 ]]; then
-    printf 'publish-release-index: again in 60 s, mirrors cache for a while\n'
-    sleep 60
-  fi
 done
 die "some mirrors do not serve the release, see above"
